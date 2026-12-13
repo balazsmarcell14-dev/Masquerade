@@ -1,0 +1,7 @@
+# build output
+build/
+*.obj
+*.o
+*.exe
+masquerade
+*.pgn

@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.16)
+project(masquerade CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+file(GLOB SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
+add_executable(masquerade ${SOURCES})
+
+find_package(Threads REQUIRED)
+target_link_libraries(masquerade PRIVATE Threads::Threads)
+
+if(MSVC)
+  target_compile_options(masquerade PRIVATE /O2 /Oi /EHsc /W3 $<$<CONFIG:Release>:/GL>)
+  target_link_options(masquerade PRIVATE $<$<CONFIG:Release>:/LTCG>)
+else()
+  target_compile_options(masquerade PRIVATE -O3 -Wall -Wextra)
+  option(MASQUERADE_NATIVE "Optimise for the build machine's CPU" ON)
+  if(MASQUERADE_NATIVE)
+    target_compile_options(masquerade PRIVATE -march=native)
+  endif()
+endif()
