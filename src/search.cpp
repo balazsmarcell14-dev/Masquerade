@@ -793,6 +793,7 @@ SearchResult Search::think(Position& pos, const SearchLimits& lim) {
 
     res.best = chosen->move;
     res.ponder = chosen->pv.size() > 1 ? chosen->pv[1] : MOVE_NONE;
+    res.pv = chosen->pv;
     res.score = chosen->score;
     res.depth = completed[0].depth;
     res.nodes = nodes;

@@ -18,7 +18,7 @@ void usage() {
                  "  masquerade                      start in UCI mode (what chess GUIs and bots use)\n"
                  "  masquerade perft [quick|full]   run the move-generation verification suite\n"
                  "  masquerade perft <depth> [fen]  perft divide for one position\n"
-                 "  masquerade bench [depth] [hash] search benchmark (default depth 12, 16 MB)\n"
+                 "  masquerade bench [depth] [hash] search benchmark (default depth 13, 16 MB)\n"
                  "  masquerade match <A> [vs] <B> [options]   personality self-play (try: match help)\n\n"
                  "Examples:\n"
                  "  masquerade match aggressive solid games 2 movetime 500\n"
@@ -56,9 +56,9 @@ int main(int argc, char** argv) {
             }
             perftDivide(p, d);
         } else if (cmd == "bench") {
-            const int depth = args.size() > 0 ? std::stoi(args[0]) : 12;
-            const int hash = args.size() > 1 ? std::stoi(args[1]) : 16;
-            runBench(depth, hash);
+            const int depth = args.size() > 0 ? std::stoi(args[0]) : BENCH_DEPTH;
+            const int hash = args.size() > 1 ? std::stoi(args[1]) : BENCH_HASH_MB;
+            return runBench(depth, hash) ? 0 : 1;
         } else if (cmd == "match" || cmd == "arena") {
             return runMatch(args);
         } else {

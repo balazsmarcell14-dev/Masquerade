@@ -28,7 +28,7 @@ script or as a Lichess bot. It has six playing styles you can switch between: `m
 ```sh
 masquerade perft          # move-generator verification suite (21 positions, < 1 s)
 masquerade perft full     # deeper version (~0.8 billion nodes)
-masquerade bench          # search benchmark: total nodes and nodes/second
+masquerade bench          # 18-position benchmark: node count (build signature), nodes/second
 masquerade match aggressive solid games 2 movetime 500      # watch two personalities play
 masquerade                # no arguments = UCI mode (this is what GUIs launch)
 ```

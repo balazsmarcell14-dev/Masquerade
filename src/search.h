@@ -51,6 +51,7 @@ struct RootLine {
 struct SearchResult {
     Move best = MOVE_NONE;
     Move ponder = MOVE_NONE;
+    std::vector<Move> pv;   // principal variation of the chosen move
     int score = 0;
     int depth = 0;
     uint64_t nodes = 0;

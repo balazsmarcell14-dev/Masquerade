@@ -64,7 +64,31 @@ const char* BenchFens[] = {
     "8/8/4k3/3p4/3P4/4K3/8/8 w - - 0 1",
     "r1b1k2r/ppppnppp/2n2q2/2b5/3NP3/2P1B3/PP3PPP/RN1QKB1R w KQkq - 1 7",
     "3r1rk1/p4ppp/1pq1pn2/2p5/2P5/1P1Q1NP1/P3PPKP/3R1R2 w - - 0 18",
+    "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",  // in check, promotions
+    "2rr3k/pp3pp1/1nnqbN1p/3pN3/2pP4/2P3Q1/PPB4P/R4RK1 w - - 0 1",        // mating attack
+    "r1b2rk1/ppbn1ppp/4p3/1QP4q/3P4/N4N2/5PPP/R1B2RK1 w - - 0 1",         // loose pieces
+    "8/5pk1/6p1/8/2Q5/6P1/5PK1/3q4 w - - 0 1",                            // queen ending
+    "8/5k2/3b2p1/5p1p/5P1P/2N2KP1/8/8 w - - 0 40",                        // knight v bishop
+    "8/8/1p1k4/p1r5/P1P5/1K2R3/8/8 w - - 0 50",                           // rook ending
 };
+
+// Replays the returned line on a copy of the position; false if any move is illegal.
+bool legalLine(Position pos, Move best, const std::vector<Move>& pv) {
+    auto play = [&](Move m) {
+        MoveList ml;
+        generateLegal(pos, ml);
+        for (int i = 0; i < ml.size; ++i)
+            if (ml.moves[i] == m) {
+                pos.makeMove(m);
+                return true;
+            }
+        return false;
+    };
+    if (pv.empty() || pv[0] != best) return play(best);
+    for (Move m : pv)
+        if (!play(m)) return false;
+    return true;
+}
 
 struct BookLine {
     const char* name;
@@ -134,30 +158,44 @@ void matchUsage() {
 
 } // namespace
 
-void runBench(int depth, int hashMb) {
+bool runBench(int depth, int hashMb) {
     Search s;
     s.resizeHash(hashMb);
     s.printInfo = false;
     uint64_t total = 0;
-    const auto t0 = std::chrono::steady_clock::now();
-    int idx = 0;
+    int failures = 0, idx = 0;
     const int n = int(sizeof(BenchFens) / sizeof(BenchFens[0]));
+    const auto t0 = std::chrono::steady_clock::now();
     for (const char* fen : BenchFens) {
+        ++idx;
         Position p;
-        p.setFEN(fen);
-        s.newGame();
+        if (!p.setFEN(fen) || p.attacked(p.kingSq(~p.sideToMove()), p.sideToMove())) {
+            std::printf("Position %2d/%d: INVALID FEN %s\n", idx, n, fen);
+            ++failures;
+            continue;
+        }
+        const std::string before = p.fen();
+        const Key keyBefore = p.key();
+        s.newGame();  // no state carries over, so every position is reproducible on its own
         SearchLimits lim;
         lim.depth = depth;
         s.stopFlag = false;
-        SearchResult r = s.think(p, lim);
+        const SearchResult r = s.think(p, lim);
         total += r.nodes;
-        std::printf("Position %2d/%d: bestmove %-6s score %-10s nodes %10llu  (%d ms)\n", ++idx, n,
-                    Position::uci(r.best).c_str(), uciScore(r.score).c_str(), (unsigned long long)r.nodes, r.timeMs);
+        const bool restored = p.fen() == before && p.key() == keyBefore;
+        const bool ok = restored && legalLine(p, r.best, r.pv);
+        failures += !ok;
+        std::printf("Position %2d/%d: bestmove %-6s score %-10s nodes %10llu  (%d ms)%s\n", idx, n,
+                    Position::uci(r.best).c_str(), uciScore(r.score).c_str(), (unsigned long long)r.nodes, r.timeMs,
+                    ok ? "" : restored ? "  ILLEGAL MOVE" : "  BOARD CORRUPTED");
     }
     const double ms = std::max(1.0, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     std::printf("\n===========================\nDepth          : %d\nTotal nodes    : %llu\nTime (ms)      : %.0f\nNodes/second   : %llu\n",
                 depth, (unsigned long long)total, ms, (unsigned long long)(total * 1000.0 / ms));
+    if (failures) std::printf("BENCH FAILED   : %d position(s)\n", failures);
+    else std::printf("Bench result   : OK\n");
     std::fflush(stdout);
+    return failures == 0;
 }
 
 int runMatch(const std::vector<std::string>& args) {

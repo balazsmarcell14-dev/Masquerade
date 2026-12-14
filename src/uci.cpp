@@ -233,7 +233,7 @@ void uciLoop() {
             e.finishSearch();
             int d = 0;
             is >> d;
-            runBench(d > 0 ? d : 12, 16);
+            runBench(d > 0 ? d : BENCH_DEPTH, BENCH_HASH_MB);
         } else if (cmd == "perft") {
             int d = 5;
             is >> d;
