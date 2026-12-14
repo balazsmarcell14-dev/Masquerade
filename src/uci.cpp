@@ -69,7 +69,7 @@ void printOptions() {
     out(std::string("id author ") + ENGINE_AUTHOR);
     out("option name Hash type spin default 64 min 1 max 4096");
     out("option name Clear Hash type button");
-    out("option name Threads type spin default 1 min 1 max 1");
+    out("option name Threads type spin default 1 min 1 max 64");
     out("option name Ponder type check default false");
     out("option name MultiPV type spin default 1 min 1 max 10");
     out("option name Mode type combo default max var max var aggressive var human var solid var chaos var grinder");
@@ -120,8 +120,10 @@ void setOption(Engine& e, std::istringstream& is) {
     } else if (n == "uci_elo") {
         e.uciElo = std::clamp(toInt(value, 1500), 400, 2500);
         e.applyMode();
-    } else if (n == "threads" || n == "ponder") {
-        // Accepted for GUI compatibility (single-threaded search; pondering is driven by "go ponder").
+    } else if (n == "threads") {
+        e.search.setThreads(std::clamp(toInt(value, 1), 1, 64));
+    } else if (n == "ponder") {
+        // Accepted for GUI compatibility (pondering is driven by "go ponder").
     } else {
         out("info string unknown option '" + name + "'");
     }

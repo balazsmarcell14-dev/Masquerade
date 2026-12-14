@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -90,6 +91,9 @@ public:
     void resizeHash(int mb);
     void clearHash();
     void newGame();
+    // Lazy SMP: n-1 helper threads search the same position and share the hash table. Human mode uses one.
+    void setThreads(int n);
+    int threads() const { return 1 + int(helpers.size()); }
     SearchResult think(Position& pos, const SearchLimits& limits);
 
     void stop() { stopFlag = true; }
@@ -99,8 +103,13 @@ public:
     std::string traceEval(const Position& pos, Color engineSide);
 
 private:
-    TranspositionTable tt;
+    TranspositionTable ownTT;
+    TranspositionTable* tt = &ownTT;  // helpers point this at the main thread's table
     TranspositionTable checkTT;  // small separate table for the human blunder check
+    std::vector<std::unique_ptr<Search>> helpers;
+    bool isHelper = false;
+    int activeHelpers = 0;
+    std::atomic<uint64_t> nodesShared{0};  // `nodes`, published every 1024 nodes for the main thread
     Evaluator ev;
     StyleProfile style;
     HumanProfile human;
@@ -143,6 +152,10 @@ private:
     void checkLimits();
     int drawScore(const Position& pos) const;
 
+    void prepareHelper(const Search& main);
+    void helperLoop(Position& pos, int maxDepth, int id);
+    uint64_t totalNodes() const;
+    int aspiration(Position& pos, int depth, int prev, bool usePrev);
     int search(Position& pos, int alpha, int beta, int depth, int ply, bool cutNode);
     int qsearch(Position& pos, int alpha, int beta, int ply, int qdepth);
     void scoreMoves(const Position& pos, MoveList& ml, Move ttMove, int ply, bool qs);
