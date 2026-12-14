@@ -1,0 +1,10 @@
+[
+  {
+    "name": "v1.0",
+    "commit": "0e6b8dc5cfe943a8010614a912e8aca114488e9b",
+    "file": "baselines/masquerade-v1.0.exe",
+    "sha256": "7cb12a597f6a3c5d7e57b176bd03aa02446a30b881871cc27fd7ceda1e491a78",
+    "bench": 1234982,
+    "compiler": "MSVC"
+  }
+]
