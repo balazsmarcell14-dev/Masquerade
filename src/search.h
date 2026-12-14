@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "eval.h"
+#include "history.h"
 #include "movegen.h"
 #include "position.h"
 #include "tt.h"
@@ -115,9 +116,12 @@ private:
     HumanProfile human;
     std::mt19937_64 rng;
 
-    int history[2][64][64];
+    std::unique_ptr<History> hist = std::make_unique<History>();  // too large for the stack
     Move killers[MAX_PLY + 8][2];
-    Move counterMoves[12][64];
+    int16_t* contStack[MAX_PLY + 12];  // continuation tables of the moves on the current line
+    Move excludedMove[MAX_PLY + 8];
+    int doubleExt[MAX_PLY + 8];      // double extensions already spent on the current line
+    bool useCorrection = true;
     int evalStack[MAX_PLY + 8];
     Move pvTable[MAX_PLY + 8][MAX_PLY + 8];
     int pvLen[MAX_PLY + 8];
@@ -159,7 +163,13 @@ private:
     int search(Position& pos, int alpha, int beta, int depth, int ply, bool cutNode);
     int qsearch(Position& pos, int alpha, int beta, int ply, int qdepth);
     void scoreMoves(const Position& pos, MoveList& ml, Move ttMove, int ply, bool qs);
-    void updateQuietStats(const Position& pos, Move best, int ply, int depth, const Move* quiets, int nQuiets);
+    void updateStats(const Position& pos, Move best, int ply, int depth, const Move* quiets, int nQuiets,
+                     const Move* captures, int nCaptures);
+    void resetStack(const Position& pos);
+    void pushStack(const Position& pos, Move m, int ply);
+    int quietStat(const Position& pos, Move m, int ply) const;
+    void updateQuietHistory(const Position& pos, Move m, int ply, int bonus);
+    int corrected(const Position& pos, int rawEval) const;
 
     const RootLine& pickStyle(Position& pos, const std::vector<RootLine>& lines, std::string& note);
     const RootLine& pickHuman(Position& pos, const std::vector<RootLine>& lines, std::string& note);
