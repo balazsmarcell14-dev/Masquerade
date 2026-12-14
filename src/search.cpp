@@ -82,11 +82,11 @@ Search::Search() {
     newGame();
 }
 
-void Search::resizeHash(int mb) { tt.resize(size_t(std::max(1, mb))); }
-void Search::clearHash() { tt.clear(); }
+void Search::resizeHash(int mb) { tt->resize(size_t(std::max(1, mb))); }
+void Search::clearHash() { tt->clear(); }
 
 void Search::newGame() {
-    tt.clear();
+    if (!isHelper) tt->clear();  // helpers share the main thread's table
     ev.clearCache();
     std::memset(history, 0, sizeof(history));
     std::memset(killers, 0, sizeof(killers));
@@ -94,6 +94,64 @@ void Search::newGame() {
     haveLastScore = false;
     lastRootColor = -1;
     lastGamePly = -100;
+    for (auto& h : helpers) h->newGame();
+}
+
+void Search::setThreads(int n) {
+    helpers.clear();
+    for (int i = 1; i < n; ++i) {
+        auto h = std::make_unique<Search>();
+        h->isHelper = true;
+        h->printInfo = false;
+        h->tt = &ownTT;
+        helpers.push_back(std::move(h));
+    }
+}
+
+// Copies everything the search itself reads, so helpers score positions exactly like the main thread
+// (personality weights, engine side, contempt) and their hash entries are interchangeable.
+void Search::prepareHelper(const Search& m) {
+    cfg = m.cfg;
+    ev.params = m.ev.params;
+    ev.engineColor = m.ev.engineColor;
+    contemptCp = m.contemptCp;
+    quietChecks = m.quietChecks;
+    qLimit = m.qLimit;
+    rootColor = m.rootColor;
+    rootAllowed = m.rootAllowed;
+    rootExcluded.clear();
+    timed = false;
+    nodeLimit = 0;
+    pondering = false;
+    stopFlag = false;
+    nodes = 0;
+    nodesShared = 0;
+}
+
+// A helper deepens on its own (odd helpers start one ply deeper, so the threads spread over different
+// depths) until the main thread stops it. Its results reach the main thread only through the hash table.
+void Search::helperLoop(Position& pos, int maxDepth, int id) {
+    std::memset(killers, 0, sizeof(killers));
+    for (auto& a : history)
+        for (auto& b : a)
+            for (int& h : b) h /= 2;
+    int prev = 0;
+    bool havePrev = false;
+    for (int depth = 1 + id % 2; depth <= maxDepth && !stopFlag; ++depth) {
+        rootDepth = depth;
+        selDepth = 0;
+        const int score = aspiration(pos, depth, prev, havePrev && depth >= 5 && std::abs(prev) < VALUE_MATE_IN_MAX);
+        if (stopFlag) break;
+        prev = score;
+        havePrev = true;
+    }
+    nodesShared.store(nodes, std::memory_order_relaxed);
+}
+
+uint64_t Search::totalNodes() const {
+    uint64_t n = nodes;
+    for (int i = 0; i < activeHelpers; ++i) n += helpers[i]->nodesShared.load(std::memory_order_relaxed);
+    return n;
 }
 
 void Search::ponderhit() {
@@ -116,7 +174,10 @@ void Search::checkLimits() {
         stopFlag = true;
         return;
     }
-    if ((nodes & 1023) == 0 && timed && !pondering && elapsed() >= maximumMs) stopFlag = true;
+    if ((nodes & 1023) == 0) {
+        nodesShared.store(nodes, std::memory_order_relaxed);
+        if (timed && !pondering && elapsed() >= maximumMs) stopFlag = true;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -365,15 +426,16 @@ int Search::search(Position& pos, int alpha, int beta, int depth, int ply, bool 
     const Color us = pos.sideToMove();
 
     bool ttHit;
-    TTEntry* tte = tt.probe(key, ttHit);
+    TTEntry tte;
+    TTSlot* slot = tt->probe(key, ttHit, tte);
     Move ttMove = MOVE_NONE;
     int ttScore = VALUE_NONE;
     if (ttHit) {
-        ttScore = scoreFromTT(tte->score, ply);
-        ttMove = tte->move;
+        ttScore = scoreFromTT(tte.score, ply);
+        ttMove = tte.move;
         if (ttMove && !pos.pseudoLegal(ttMove)) ttMove = MOVE_NONE;
-        if (!pvNode && tte->depth >= depth && ttScore != VALUE_NONE) {
-            const Bound b = tte->bound();
+        if (!pvNode && tte.depth >= depth && ttScore != VALUE_NONE) {
+            const Bound b = tte.bound();
             if (b == BOUND_EXACT || (b == BOUND_LOWER && ttScore >= beta) || (b == BOUND_UPPER && ttScore <= alpha))
                 return ttScore;
         }
@@ -381,10 +443,10 @@ int Search::search(Position& pos, int alpha, int beta, int depth, int ply, bool 
 
     int staticEval = VALUE_NONE, evalAdj = VALUE_NONE;
     if (!inCheck) {
-        staticEval = (ttHit && tte->eval != VALUE_NONE) ? int(tte->eval) : ev.evaluate(pos);
+        staticEval = (ttHit && tte.eval != VALUE_NONE) ? int(tte.eval) : ev.evaluate(pos);
         evalAdj = staticEval;
         if (ttHit && ttScore != VALUE_NONE &&
-            ((tte->bound() == BOUND_LOWER && ttScore > staticEval) || (tte->bound() == BOUND_UPPER && ttScore < staticEval)))
+            ((tte.bound() == BOUND_LOWER && ttScore > staticEval) || (tte.bound() == BOUND_UPPER && ttScore < staticEval)))
             evalAdj = ttScore;
     }
     evalStack[ply] = staticEval;
@@ -498,8 +560,8 @@ int Search::search(Position& pos, int alpha, int beta, int depth, int ply, bool 
 
     if (!(root && !rootExcluded.empty())) {
         const Bound b = bestScore >= beta ? BOUND_LOWER : (bestScore > origAlpha ? BOUND_EXACT : BOUND_UPPER);
-        tte = tt.probe(key, ttHit);
-        tt.store(tte, key, bestMove, scoreToTT(bestScore, ply), staticEval, depth, b);
+        slot = tt->probe(key, ttHit, tte);
+        tt->store(slot, key, bestMove, scoreToTT(bestScore, ply), staticEval, depth, b);
     }
     return bestScore;
 }
@@ -521,15 +583,16 @@ int Search::qsearch(Position& pos, int alpha, int beta, int ply, int qdepth) {
     const bool pvNode = beta - alpha > 1;
     const Key key = pos.key();
     bool ttHit;
-    TTEntry* tte = tt.probe(key, ttHit);
+    TTEntry tte;
+    TTSlot* slot = tt->probe(key, ttHit, tte);
     Move ttMove = MOVE_NONE;
     int ttScore = VALUE_NONE;
     if (ttHit) {
-        ttScore = scoreFromTT(tte->score, ply);
-        ttMove = tte->move;
+        ttScore = scoreFromTT(tte.score, ply);
+        ttMove = tte.move;
         if (ttMove && !pos.pseudoLegal(ttMove)) ttMove = MOVE_NONE;
         if (!pvNode && ttScore != VALUE_NONE) {
-            const Bound b = tte->bound();
+            const Bound b = tte.bound();
             if (b == BOUND_EXACT || (b == BOUND_LOWER && ttScore >= beta) || (b == BOUND_UPPER && ttScore <= alpha))
                 return ttScore;
         }
@@ -540,13 +603,13 @@ int Search::qsearch(Position& pos, int alpha, int beta, int ply, int qdepth) {
         if (qdepth >= qLimit + 3) return ev.evaluate(pos);
         bestScore = -VALUE_INF;
     } else {
-        staticEval = (ttHit && tte->eval != VALUE_NONE) ? int(tte->eval) : ev.evaluate(pos);
+        staticEval = (ttHit && tte.eval != VALUE_NONE) ? int(tte.eval) : ev.evaluate(pos);
         bestScore = staticEval;
         if (ttHit && ttScore != VALUE_NONE &&
-            ((tte->bound() == BOUND_LOWER && ttScore > bestScore) || (tte->bound() == BOUND_UPPER && ttScore < bestScore)))
+            ((tte.bound() == BOUND_LOWER && ttScore > bestScore) || (tte.bound() == BOUND_UPPER && ttScore < bestScore)))
             bestScore = ttScore;
         if (bestScore >= beta) {
-            if (!ttHit) tt.store(tte, key, MOVE_NONE, scoreToTT(bestScore, ply), staticEval, 0, BOUND_LOWER);
+            if (!ttHit) tt->store(slot, key, MOVE_NONE, scoreToTT(bestScore, ply), staticEval, 0, BOUND_LOWER);
             return bestScore;
         }
         if (bestScore > alpha) alpha = bestScore;
@@ -612,8 +675,8 @@ int Search::qsearch(Position& pos, int alpha, int beta, int ply, int qdepth) {
     }
 
     const Bound b = bestScore >= beta ? BOUND_LOWER : (bestScore > origAlpha ? BOUND_EXACT : BOUND_UPPER);
-    tte = tt.probe(key, ttHit);
-    tt.store(tte, key, bestMove, scoreToTT(bestScore, ply), staticEval, 0, b);
+    slot = tt->probe(key, ttHit, tte);
+    tt->store(slot, key, bestMove, scoreToTT(bestScore, ply), staticEval, 0, b);
     return bestScore;
 }
 
@@ -621,15 +684,44 @@ int Search::qsearch(Position& pos, int alpha, int beta, int ply, int qdepth) {
 // Root: iterative deepening, aspiration windows, MultiPV, personality pick
 // ---------------------------------------------------------------------------------------------
 
+// One root search at `depth` with an aspiration window around `prev`, widened until the score fits.
+int Search::aspiration(Position& pos, int depth, int prev, bool usePrev) {
+    int alpha = -VALUE_INF, beta = VALUE_INF, delta = 18;
+    if (usePrev) {
+        alpha = std::max(prev - delta, -VALUE_INF);
+        beta = std::min(prev + delta, VALUE_INF);
+    }
+    int score = 0;
+    while (true) {
+        score = search(pos, alpha, beta, depth, 0, false);
+        if (stopFlag) break;
+        if (score <= alpha) {
+            beta = (alpha + beta) / 2;
+            alpha = std::max(score - delta, -VALUE_INF);
+        } else if (score >= beta) {
+            beta = std::min(score + delta, VALUE_INF);
+        } else {
+            break;
+        }
+        delta += delta;
+        if (delta > 1000) {
+            alpha = -VALUE_INF;
+            beta = VALUE_INF;
+        }
+    }
+    return score;
+}
+
 void Search::emitInfo(const std::vector<RootLine>& lines, int count) {
     if (!printInfo || !output) return;
     const int64_t ms = std::max<int64_t>(1, elapsed());
+    const uint64_t nodes = totalNodes();
     for (int i = 0; i < count && i < int(lines.size()); ++i) {
         const RootLine& L = lines[i];
         std::ostringstream os;
         os << "info depth " << L.depth << " seldepth " << std::max(L.selDepth, L.depth) << " multipv " << (i + 1)
            << " score " << uciScore(L.score) << " nodes " << nodes << " nps " << (nodes * 1000 / uint64_t(ms))
-           << " hashfull " << tt.hashfull() << " time " << ms << " pv";
+           << " hashfull " << tt->hashfull() << " time " << ms << " pv";
         for (Move m : L.pv) os << ' ' << Position::uci(m);
         output(os.str());
     }
@@ -644,10 +736,11 @@ SearchResult Search::think(Position& pos, const SearchLimits& lim) {
 
     // Asymmetric personality evaluations are not valid for the other colour: drop stale entries.
     const bool asymmetric = cfg.mode != Mode::Max || cfg.dynamicMood;
-    if (asymmetric && lastRootColor >= 0 && lastRootColor != int(rootColor)) tt.clear();
+    if (asymmetric && lastRootColor >= 0 && lastRootColor != int(rootColor)) tt->clear();
 
     configure(pos);
-    tt.newSearch();
+    tt->newSearch();
+    activeHelpers = 0;
     std::memset(killers, 0, sizeof(killers));
     for (auto& a : history)
         for (auto& b : a)
@@ -677,6 +770,17 @@ SearchResult Search::think(Position& pos, const SearchLimits& lim) {
     int maxDepth = lim.depth > 0 ? std::min(lim.depth, MAX_PLY - 8) : MAX_PLY - 8;
     if (cfg.mode == Mode::Human) maxDepth = std::min(maxDepth, human.depth);
 
+    // Human mode stays on one thread: its weakness is deliberate and tuned for a single search.
+    std::vector<std::thread> workers;
+    if (cfg.mode != Mode::Human) {
+        for (size_t i = 0; i < helpers.size(); ++i) {
+            Search& h = *helpers[i];
+            h.prepareHelper(*this);
+            workers.emplace_back([&h, pos, maxDepth, i]() mutable { h.helperLoop(pos, maxDepth, int(i) + 1); });
+        }
+        activeHelpers = int(workers.size());
+    }
+
     std::vector<RootLine> completed;
     double instability = 0.0;
     Move prevBest = MOVE_NONE;
@@ -688,30 +792,9 @@ SearchResult Search::think(Position& pos, const SearchLimits& lim) {
         std::vector<RootLine> cur;
         for (int pvIdx = 0; pvIdx < K; ++pvIdx) {
             selDepth = 0;
-            int alpha = -VALUE_INF, beta = VALUE_INF, delta = 18;
-            if (depth >= 5 && pvIdx < int(completed.size()) && std::abs(completed[pvIdx].score) < VALUE_MATE_IN_MAX) {
-                const int prev = completed[pvIdx].score;
-                alpha = std::max(prev - delta, -VALUE_INF);
-                beta = std::min(prev + delta, VALUE_INF);
-            }
-            int score = 0;
-            while (true) {
-                score = search(pos, alpha, beta, depth, 0, false);
-                if (stopFlag) break;
-                if (score <= alpha) {
-                    beta = (alpha + beta) / 2;
-                    alpha = std::max(score - delta, -VALUE_INF);
-                } else if (score >= beta) {
-                    beta = std::min(score + delta, VALUE_INF);
-                } else {
-                    break;
-                }
-                delta += delta;
-                if (delta > 1000) {
-                    alpha = -VALUE_INF;
-                    beta = VALUE_INF;
-                }
-            }
+            const bool usePrev = depth >= 5 && pvIdx < int(completed.size()) &&
+                                 std::abs(completed[pvIdx].score) < VALUE_MATE_IN_MAX;
+            const int score = aspiration(pos, depth, usePrev ? completed[pvIdx].score : 0, usePrev);
             if (stopFlag) break;
             RootLine L;
             L.move = pvTable[0][0];
@@ -763,6 +846,11 @@ SearchResult Search::think(Position& pos, const SearchLimits& lim) {
 
     while ((lim.infinite || pondering) && !stopFlag) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
+    for (auto& h : helpers) h->stopFlag = true;
+    for (auto& w : workers) w.join();
+    uint64_t helperNodes = 0;
+    for (int i = 0; i < activeHelpers; ++i) helperNodes += helpers[i]->nodes;
+
     if (completed.empty()) {
         // Stopped before depth 1 finished: run an unlimited 1-ply search (sub-millisecond) for a sane move.
         const bool wasStopped = stopFlag;
@@ -796,7 +884,7 @@ SearchResult Search::think(Position& pos, const SearchLimits& lim) {
     res.pv = chosen->pv;
     res.score = chosen->score;
     res.depth = completed[0].depth;
-    res.nodes = nodes;
+    res.nodes = nodes + helperNodes;
     res.timeMs = int(elapsed());
     res.note = note;
     if (!note.empty()) send("info string " + note);
@@ -899,8 +987,9 @@ std::vector<int> Search::verifyCandidates(Position& pos, const std::vector<RootL
     qLimit = 1000;
     quietChecks = true;
     ev.params = EvalParams{};
-    std::swap(tt, checkTT);  // keep scores from the handicapped search out of the check
-    tt.clear();
+    TranspositionTable* const mainTT = tt;
+    tt = &checkTT;  // keep scores from the handicapped search out of the check
+    tt->clear();
 
     std::vector<int> scores;
     for (const RootLine& L : lines) {
@@ -909,7 +998,7 @@ std::vector<int> Search::verifyCandidates(Position& pos, const std::vector<RootL
         pos.unmakeMove(L.move);
     }
 
-    std::swap(tt, checkTT);
+    tt = mainTT;
     stopFlag = wasStopped;
     timed = wasTimed;
     nodeLimit = savedNodeLimit;

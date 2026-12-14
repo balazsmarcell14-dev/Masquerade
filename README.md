@@ -96,7 +96,8 @@ Each style changes two things:
 | `Move Overhead` | spin 0–5000 | 30 | ms held back per move for GUI and network lag |
 | `Seed` | spin | 0 | 0 = random each time; anything else makes `human`/`chaos` repeatable |
 | `UCI_LimitStrength` / `UCI_Elo` | check / spin | false / 1500 | Standard strength-limit options; turning them on switches to `human` mode at `UCI_Elo` |
-| `Clear Hash`, `Threads`, `Ponder` | | | Supported for GUI compatibility (the search uses one thread) |
+| `Threads` | spin 1–64 | 1 | Search threads (Lazy SMP: all threads search the same position and share the hash table). `human` mode always uses one |
+| `Clear Hash`, `Ponder` | | | Supported for GUI compatibility |
 
 Supported commands: `uci`, `isready`, `ucinewgame`, `position startpos|fen … moves …`,
 `go [wtime btime winc binc movestogo depth nodes movetime infinite ponder searchmoves]`, `stop`,
@@ -162,8 +163,8 @@ Example output (`explain`):
 | `src/movegen.*` | Bitboard pseudo-legal generation (all, captures, quiets) plus a legality filter |
 | `src/perft.cpp` | `perft`, divide, and the 21-position verification suite (start position, Kiwipete, positions 3–6, illegal en passant, castling through check, underpromotions, stalemate traps…) |
 | `src/eval.*` | Tapered evaluation (middlegame/endgame by game phase): material + piece-square tables; cached pawn structure (passed, isolated, doubled, backward, connected/phalanx chains); king safety (attack units on the king zone, safe checks, weak squares, shelter, pawn storms, open files); mobility; outposts; bishop pair; bad bishop; rooks on open/semi-open files and the 7th; space and centre control; threats; endgame king activity; mop-up; drawish-endgame scaling; personality style terms |
-| `src/tt.h` | Transposition table: 2-entry buckets, replacement by depth and age, mate scores adjusted by distance from the root |
-| `src/search.*` | Iterative deepening, aspiration windows, PVS, quiescence (captures, queen promotions, check evasions, quiet checks at the first ply), null-move pruning, reverse futility, razoring, futility, late-move pruning and reductions, SEE pruning, check extensions, internal iterative reduction, mate-distance pruning. Move ordering: hash move, MVV-LVA plus SEE, killers, countermoves, history. Also contempt, MultiPV, time management, and the style/human move pickers |
+| `src/tt.h` | Transposition table: 2-entry buckets, replacement by depth and age, mate scores adjusted by distance from the root. Shared by all threads without locks (each entry is stored XOR-checked against its key, so a half-written entry reads as a miss) |
+| `src/search.*` | Iterative deepening, aspiration windows, PVS, quiescence (captures, queen promotions, check evasions, quiet checks at the first ply), null-move pruning, reverse futility, razoring, futility, late-move pruning and reductions, SEE pruning, check extensions, internal iterative reduction, mate-distance pruning. Move ordering: hash move, MVV-LVA plus SEE, killers, countermoves, history. Also contempt, MultiPV, time management, the style/human move pickers, and Lazy SMP helper threads (the main thread picks the move; helpers only feed the shared hash table) |
 | `src/uci.*` | UCI loop. The search runs on its own thread so `stop`/`ponderhit` take effect immediately |
 | `src/tools.cpp` | `bench` and the self-play arena |
 
@@ -171,14 +172,16 @@ Example output (`explain`):
 increment, with a hard limit of 5× the budget (and never more than 40% of the clock). It thinks
 longer in sharp positions (many captures available, or in check), less when there are only a few
 legal moves, and longer still while its best move keeps changing or its score is dropping.
-`movetime`, `depth`, `nodes` and `infinite` are honoured exactly.
+`movetime`, `depth`, `nodes` and `infinite` are honoured exactly (with several threads, `nodes`
+counts the main thread's nodes only).
 
 ## Measured results (from my own test runs)
 
 * **Perft:** all 21 suite positions match the published counts. Raw move generation runs at about
   140 M nodes/s.
 * **Search speed:** about 1.7 M nodes/s with MSVC and 2.0 M nodes/s with GCC 15 (`bench`, one
-  thread).
+  thread). With 4 threads (MSVC, Ryzen 7 5700X) about 6.2–6.7 M nodes/s, typically one ply deeper
+  in the same time.
 * **Tactics:** solves 18 of 19 positions taken from the first 20 "Win At Chess" tests, at 1 s per
   move.
 * **Ratings rank in the right order:** over 24 games each, `human 600` scored 16.5/24 against
