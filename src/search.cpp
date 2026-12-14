@@ -88,9 +88,8 @@ void Search::clearHash() { tt->clear(); }
 void Search::newGame() {
     if (!isHelper) tt->clear();  // helpers share the main thread's table
     ev.clearCache();
-    std::memset(history, 0, sizeof(history));
+    hist->clear();
     std::memset(killers, 0, sizeof(killers));
-    std::memset(counterMoves, 0, sizeof(counterMoves));
     haveLastScore = false;
     lastRootColor = -1;
     lastGamePly = -100;
@@ -132,9 +131,10 @@ void Search::prepareHelper(const Search& m) {
 // depths) until the main thread stops it. Its results reach the main thread only through the hash table.
 void Search::helperLoop(Position& pos, int maxDepth, int id) {
     std::memset(killers, 0, sizeof(killers));
-    for (auto& a : history)
+    for (auto& a : hist->quiet)
         for (auto& b : a)
             for (int& h : b) h /= 2;
+    resetStack(pos);
     int prev = 0;
     bool havePrev = false;
     for (int depth = 1 + id % 2; depth <= maxDepth && !stopFlag; ++depth) {
@@ -343,15 +343,61 @@ void Search::setupTime(const Position& pos, const SearchLimits& lim, int legalCo
 }
 
 // ---------------------------------------------------------------------------------------------
-// Move ordering
+// Search stack and move ordering
 // ---------------------------------------------------------------------------------------------
 
+namespace {
+
+inline int capturedType(const Position& pos, Move m) {
+    if (moveFlag(m) == FLAG_EP) return PAWN;
+    return isCapture(m) ? int(typeOf(pos.pieceOn(toSq(m)))) : int(NO_PIECE_TYPE);
+}
+
+constexpr int ContPlies[] = {1, 2, 4};  // how far back continuation history looks
+
+} // namespace
+
+// contStack[ply + 4] holds the continuation table of the move being searched at `ply`,
+// so the move made `n` plies before a node is at contStack[ply + 4 - n].
+void Search::resetStack(const Position& pos) {
+    std::fill(std::begin(contStack), std::end(contStack), nullptr);
+    std::fill(std::begin(excludedMove), std::end(excludedMove), MOVE_NONE);
+    std::fill(std::begin(doubleExt), std::end(doubleExt), 0);
+    const Move last = pos.lastMove();
+    if (last != MOVE_NONE && last != MOVE_NULL)
+        contStack[3] = hist->cont[pos.pieceOn(toSq(last)) * 64 + toSq(last)];
+}
+
+// Call before making `m` at `ply`.
+void Search::pushStack(const Position& pos, Move m, int ply) {
+    contStack[ply + 4] = hist->cont[pos.pieceOn(fromSq(m)) * 64 + toSq(m)];
+}
+
+int Search::quietStat(const Position& pos, Move m, int ply) const {
+    const int idx = pos.pieceOn(fromSq(m)) * 64 + toSq(m);
+    int s = 2 * hist->quiet[pos.sideToMove()][fromSq(m)][toSq(m)];
+    for (int back : ContPlies)
+        if (const int16_t* t = contStack[ply + 4 - back]) s += t[idx];
+    return s;
+}
+
+void Search::updateQuietHistory(const Position& pos, Move m, int ply, int bonus) {
+    const int idx = pos.pieceOn(fromSq(m)) * 64 + toSq(m);
+    History::gravity(hist->quiet[pos.sideToMove()][fromSq(m)][toSq(m)], bonus);
+    for (int back : ContPlies)
+        if (int16_t* t = contStack[ply + 4 - back]) History::gravity(t[idx], bonus);
+}
+
+int Search::corrected(const Position& pos, int rawEval) const {
+    if (!useCorrection) return rawEval;
+    return std::clamp(rawEval + hist->correction(pos), -VALUE_MATE_IN_MAX + 1, VALUE_MATE_IN_MAX - 1);
+}
+
 void Search::scoreMoves(const Position& pos, MoveList& ml, Move ttMove, int ply, bool qs) {
-    const Color us = pos.sideToMove();
     const Move k1 = killers[ply][0], k2 = killers[ply][1];
     Move cm = MOVE_NONE;
     const Move last = pos.lastMove();
-    if (last != MOVE_NONE && last != MOVE_NULL) cm = counterMoves[pos.pieceOn(toSq(last))][toSq(last)];
+    if (last != MOVE_NONE && last != MOVE_NULL) cm = hist->counter[pos.pieceOn(toSq(last))][toSq(last)];
 
     for (int i = 0; i < ml.size; ++i) {
         const Move m = ml.moves[i];
@@ -359,11 +405,11 @@ void Search::scoreMoves(const Position& pos, MoveList& ml, Move ttMove, int ply,
         if (m == ttMove) {
             s = 30000000;
         } else if (isCapture(m) || isPromotion(m)) {
-            int victim = 0;
-            if (moveFlag(m) == FLAG_EP) victim = SeeValue[PAWN];
-            else if (isCapture(m)) victim = SeeValue[typeOf(pos.pieceOn(toSq(m)))];
+            const int ct = capturedType(pos, m);
+            const int victim = isCapture(m) ? SeeValue[ct] : 0;
             const int attacker = typeOf(pos.pieceOn(fromSq(m)));
-            const int mvv = victim * 10 - attacker + (isPromotion(m) ? SeeValue[promoType(m)] : 0);
+            const int mvv = victim * 10 - attacker + (isPromotion(m) ? SeeValue[promoType(m)] : 0) +
+                            hist->capture[pos.pieceOn(fromSq(m))][toSq(m)][ct] / 8;
             if (isPromotion(m) && promoType(m) != QUEEN) s = -20000000 + mvv;
             else if (qs) s = 20000000 + mvv;
             else s = (pos.see(m) >= 0 ? 20000000 : -10000000) + mvv;
@@ -374,28 +420,32 @@ void Search::scoreMoves(const Position& pos, MoveList& ml, Move ttMove, int ply,
         } else if (m == cm) {
             s = 18800000;
         } else {
-            s = history[us][fromSq(m)][toSq(m)];
+            s = quietStat(pos, m, ply);
         }
         ml.scores[i] = s;
     }
 }
 
-void Search::updateQuietStats(const Position& pos, Move best, int ply, int depth, const Move* quiets, int nQuiets) {
-    const Color us = pos.sideToMove();
+// After a beta cutoff: reward the move that caused it, penalise the ones tried before it.
+void Search::updateStats(const Position& pos, Move best, int ply, int depth, const Move* quiets, int nQuiets,
+                         const Move* captures, int nCaptures) {
     const int bonus = std::min(2000, 16 * depth * depth + 32 * depth);
-    auto upd = [&](Move m, int b) {
-        int& h = history[us][fromSq(m)][toSq(m)];
-        h += b - h * std::abs(b) / 16384;
+    auto updateCapture = [&](Move m, int b) {
+        History::gravity(hist->capture[pos.pieceOn(fromSq(m))][toSq(m)][capturedType(pos, m)], b);
     };
-    upd(best, bonus);
-    for (int i = 0; i < nQuiets; ++i)
-        if (quiets[i] != best) upd(quiets[i], -bonus);
-    if (killers[ply][0] != best) {
-        killers[ply][1] = killers[ply][0];
-        killers[ply][0] = best;
+    if (!isCapture(best) && !isPromotion(best)) {
+        updateQuietHistory(pos, best, ply, bonus);
+        for (int i = 0; i < nQuiets; ++i) updateQuietHistory(pos, quiets[i], ply, -bonus);
+        if (killers[ply][0] != best) {
+            killers[ply][1] = killers[ply][0];
+            killers[ply][0] = best;
+        }
+        const Move last = pos.lastMove();
+        if (last != MOVE_NONE && last != MOVE_NULL) hist->counter[pos.pieceOn(toSq(last))][toSq(last)] = best;
+    } else {
+        updateCapture(best, bonus);
     }
-    const Move last = pos.lastMove();
-    if (last != MOVE_NONE && last != MOVE_NULL) counterMoves[pos.pieceOn(toSq(last))][toSq(last)] = best;
+    for (int i = 0; i < nCaptures; ++i) updateCapture(captures[i], -bonus);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -424,6 +474,7 @@ int Search::search(Position& pos, int alpha, int beta, int depth, int ply, bool 
     const bool inCheck = pos.inCheck();
     const Key key = pos.key();
     const Color us = pos.sideToMove();
+    const Move excluded = excludedMove[ply];  // set while testing whether the hash move is singular
 
     bool ttHit;
     TTEntry tte;
@@ -434,16 +485,18 @@ int Search::search(Position& pos, int alpha, int beta, int depth, int ply, bool 
         ttScore = scoreFromTT(tte.score, ply);
         ttMove = tte.move;
         if (ttMove && !pos.pseudoLegal(ttMove)) ttMove = MOVE_NONE;
-        if (!pvNode && tte.depth >= depth && ttScore != VALUE_NONE) {
+        if (!pvNode && !excluded && tte.depth >= depth && ttScore != VALUE_NONE) {
             const Bound b = tte.bound();
             if (b == BOUND_EXACT || (b == BOUND_LOWER && ttScore >= beta) || (b == BOUND_UPPER && ttScore <= alpha))
                 return ttScore;
         }
     }
 
-    int staticEval = VALUE_NONE, evalAdj = VALUE_NONE;
+    // The table keeps the raw evaluation; the correction is applied on the way out.
+    int rawEval = VALUE_NONE, staticEval = VALUE_NONE, evalAdj = VALUE_NONE;
     if (!inCheck) {
-        staticEval = (ttHit && tte.eval != VALUE_NONE) ? int(tte.eval) : ev.evaluate(pos);
+        rawEval = (ttHit && tte.eval != VALUE_NONE) ? int(tte.eval) : ev.evaluate(pos);
+        staticEval = corrected(pos, rawEval);
         evalAdj = staticEval;
         if (ttHit && ttScore != VALUE_NONE &&
             ((tte.bound() == BOUND_LOWER && ttScore > staticEval) || (tte.bound() == BOUND_UPPER && ttScore < staticEval)))
@@ -452,7 +505,7 @@ int Search::search(Position& pos, int alpha, int beta, int depth, int ply, bool 
     evalStack[ply] = staticEval;
     const bool improving = !inCheck && ply >= 2 && evalStack[ply - 2] != VALUE_NONE && staticEval > evalStack[ply - 2];
 
-    if (!pvNode && !inCheck && !root) {
+    if (!pvNode && !inCheck && !root && !excluded) {
         // Reverse futility pruning.
         if (depth <= 8 && std::abs(beta) < VALUE_MATE_IN_MAX && evalAdj - 80 * (depth - (improving ? 1 : 0)) >= beta)
             return evalAdj;
@@ -465,23 +518,52 @@ int Search::search(Position& pos, int alpha, int beta, int depth, int ply, bool 
         if (depth >= 3 && evalAdj >= beta && pos.lastMove() != MOVE_NULL && pos.nonPawnCount(us) > 0 &&
             beta > -VALUE_MATE_IN_MAX) {
             const int R = 3 + depth / 4 + std::min(3, (evalAdj - beta) / 200);
+            contStack[ply + 4] = nullptr;
+            doubleExt[ply + 1] = doubleExt[ply];
             pos.makeNull();
             int v = -search(pos, -beta, -beta + 1, depth - 1 - R, ply + 1, !cutNode);
             pos.unmakeNull();
             if (stopFlag) return 0;
             if (v >= beta) return v >= VALUE_MATE_IN_MAX ? beta : v;
         }
+        // ProbCut: a good capture that still beats beta by a margin at reduced depth almost always holds.
+        const int probBeta = beta + 190 - (improving ? 50 : 0);
+        if (depth >= 5 && std::abs(beta) < VALUE_MATE_IN_MAX &&
+            !(ttHit && tte.depth >= depth - 3 && ttScore != VALUE_NONE && ttScore < probBeta)) {
+            MoveList caps;
+            generate<GEN_CAPTURES>(pos, caps);
+            scoreMoves(pos, caps, ttMove, ply, false);
+            for (int i = 0; i < caps.size; ++i) {
+                pickNext(caps, i);
+                const Move m = caps.moves[i];
+                if (isPromotion(m) && promoType(m) != QUEEN) continue;
+                if (!pos.legal(m) || pos.see(m) < probBeta - staticEval) continue;
+                pushStack(pos, m, ply);
+                doubleExt[ply + 1] = doubleExt[ply];
+                pos.makeMove(m);
+                int v = -qsearch(pos, -probBeta, -probBeta + 1, ply + 1, 0);
+                if (v >= probBeta) v = -search(pos, -probBeta, -probBeta + 1, depth - 4, ply + 1, !cutNode);
+                pos.unmakeMove(m);
+                if (stopFlag) return 0;
+                if (v >= probBeta) {
+                    slot = tt->probe(key, ttHit, tte);
+                    tt->store(slot, key, m, scoreToTT(v, ply), rawEval, depth - 3, BOUND_LOWER);
+                    return std::abs(v) < VALUE_MATE_IN_MAX ? v - (probBeta - beta) : v;
+                }
+            }
+        }
     }
 
     // Internal iterative reduction.
-    if (depth >= 4 && !ttMove && (pvNode || cutNode)) --depth;
+    if (depth >= 4 && !ttMove && !excluded && (pvNode || cutNode)) --depth;
 
     MoveList ml;
     generate<GEN_ALL>(pos, ml);
     scoreMoves(pos, ml, ttMove, ply, false);
+    const bool ttCapture = ttMove && (isCapture(ttMove) || isPromotion(ttMove));
 
-    Move quiets[64];
-    int nQuiets = 0;
+    Move quiets[64], captures[32];
+    int nQuiets = 0, nCaptures = 0;
     int bestScore = -VALUE_INF, legalCount = 0;
     Move bestMove = MOVE_NONE;
     const int origAlpha = alpha;
@@ -489,7 +571,7 @@ int Search::search(Position& pos, int alpha, int beta, int depth, int ply, bool 
     for (int i = 0; i < ml.size; ++i) {
         pickNext(ml, i);
         const Move m = ml.moves[i];
-        if (!pos.legal(m)) continue;
+        if (m == excluded || !pos.legal(m)) continue;
         if (root) {
             if (std::find(rootExcluded.begin(), rootExcluded.end(), m) != rootExcluded.end()) continue;
             if (!rootAllowed.empty() && std::find(rootAllowed.begin(), rootAllowed.end(), m) == rootAllowed.end())
@@ -499,20 +581,40 @@ int Search::search(Position& pos, int alpha, int beta, int depth, int ply, bool 
         const bool quiet = !isCapture(m) && !isPromotion(m);
         const bool givesCheck = pos.givesCheck(m);
         const int moveScore = ml.scores[i];
+        const int stat = quiet ? quietStat(pos, m, ply)
+                               : hist->capture[pos.pieceOn(fromSq(m))][toSq(m)][capturedType(pos, m)];
 
         if (!root && bestScore > -VALUE_MATE_IN_MAX && pos.nonPawnCount(us) > 0) {
             if (quiet && !givesCheck) {
                 if (depth <= 7 && legalCount > (5 + depth * depth) / (improving ? 1 : 2)) continue;
-                if (!inCheck && depth <= 6 && staticEval + 100 + 90 * depth <= alpha) continue;
+                if (depth <= 4 && moveScore < 18800000 && stat < -6000 * depth) continue;
+                if (!inCheck && depth <= 6 && staticEval + 100 + 90 * depth + stat / 256 <= alpha) continue;
                 if (depth <= 7 && pos.see(m) < -40 * depth) continue;
             } else if (!quiet && !givesCheck && depth <= 6 && moveScore < 0 && pos.see(m) < -90 * depth) {
                 continue;
             }
         }
 
-        int newDepth = depth - 1;
-        if (givesCheck && ply < 2 * rootDepth && pos.see(m) >= 0) ++newDepth;
+        // Singular extension: if every other move is clearly worse than the hash move, search it deeper.
+        int extension = 0;
+        if (!root && !excluded && m == ttMove && depth >= 7 && ply < 2 * rootDepth && ttScore != VALUE_NONE &&
+            std::abs(ttScore) < VALUE_MATE_IN_MAX && tte.depth >= depth - 3 && (tte.bound() & BOUND_LOWER)) {
+            const int singularBeta = ttScore - 2 * depth;
+            excludedMove[ply] = m;
+            const int v = search(pos, singularBeta - 1, singularBeta, (depth - 1) / 2, ply, cutNode);
+            excludedMove[ply] = MOVE_NONE;
+            pvLen[ply] = ply;
+            if (stopFlag) return 0;
+            if (v < singularBeta) extension = (!pvNode && v < singularBeta - 20 && doubleExt[ply] < 6) ? 2 : 1;
+            else if (singularBeta >= beta) return singularBeta;  // a second move also beats beta
+            else if (ttScore >= beta) extension = -1;
+        }
+        if (givesCheck && extension < 1 && ply < 2 * rootDepth && pos.see(m) >= 0) extension = 1;
 
+        int newDepth = depth - 1 + extension;
+        doubleExt[ply + 1] = doubleExt[ply] + (extension == 2 ? 1 : 0);
+
+        pushStack(pos, m, ply);
         pos.makeMove(m);
         int score;
         if (legalCount == 1) {
@@ -525,12 +627,19 @@ int Search::search(Position& pos, int alpha, int beta, int depth, int ply, bool 
                 if (cutNode) ++R;
                 if (!improving) ++R;
                 if (givesCheck) --R;
-                if (quiet) R -= history[us][fromSq(m)][toSq(m)] / 6000;
+                if (quiet && ttCapture) ++R;
+                R -= std::clamp(stat / (quiet ? 16000 : 6000), -2, 2);
                 if (moveScore >= 18800000) --R;
                 R = std::max(0, std::min(R, newDepth - 1));
             }
             score = -search(pos, -alpha - 1, -alpha, newDepth - R, ply + 1, true);
-            if (score > alpha && R > 0) score = -search(pos, -alpha - 1, -alpha, newDepth, ply + 1, !cutNode);
+            if (score > alpha && R > 0) {
+                // Search a little deeper after a surprisingly good result, shallower after a marginal one.
+                const int reduced = newDepth - R;
+                if (score > bestScore + 60 + 2 * newDepth && ply < 2 * rootDepth) ++newDepth;
+                else if (score < bestScore + newDepth) --newDepth;
+                if (newDepth > reduced) score = -search(pos, -alpha - 1, -alpha, newDepth, ply + 1, !cutNode);
+            }
             if (score > alpha && score < beta) score = -search(pos, -beta, -alpha, newDepth, ply + 1, false);
         }
         pos.unmakeMove(m);
@@ -544,24 +653,33 @@ int Search::search(Position& pos, int alpha, int beta, int depth, int ply, bool 
                 for (int j = ply + 1; j < pvLen[ply + 1]; ++j) pvTable[ply][j] = pvTable[ply + 1][j];
                 pvLen[ply] = std::max(pvLen[ply + 1], ply + 1);
                 if (score >= beta) {
-                    if (quiet) updateQuietStats(pos, m, ply, depth, quiets, nQuiets);
+                    updateStats(pos, m, ply, depth, quiets, nQuiets, captures, nCaptures);
                     break;
                 }
                 alpha = score;
             }
         }
-        if (quiet && m != bestMove && nQuiets < 64) quiets[nQuiets++] = m;
+        if (m != bestMove) {
+            if (quiet && nQuiets < 64) quiets[nQuiets++] = m;
+            else if (!quiet && nCaptures < 32) captures[nCaptures++] = m;
+        }
     }
 
     if (legalCount == 0) {
-        if (root) return alpha;
+        if (excluded || root) return alpha;
         return inCheck ? -VALUE_MATE + ply : drawScore(pos);
     }
 
-    if (!(root && !rootExcluded.empty())) {
+    if (!excluded && !(root && !rootExcluded.empty())) {
         const Bound b = bestScore >= beta ? BOUND_LOWER : (bestScore > origAlpha ? BOUND_EXACT : BOUND_UPPER);
+        // Learn from the gap between evaluation and search, when the bound says which way it points
+        // and the best move is not a capture (which the evaluation cannot be expected to foresee).
+        if (useCorrection && !inCheck && std::abs(bestScore) < VALUE_MATE_IN_MAX &&
+            (bestMove == MOVE_NONE || (!isCapture(bestMove) && !isPromotion(bestMove))) &&
+            !(b == BOUND_LOWER && bestScore <= staticEval) && !(b == BOUND_UPPER && bestScore >= staticEval))
+            hist->updateCorrection(pos, bestScore - staticEval, depth);
         slot = tt->probe(key, ttHit, tte);
-        tt->store(slot, key, bestMove, scoreToTT(bestScore, ply), staticEval, depth, b);
+        tt->store(slot, key, bestMove, scoreToTT(bestScore, ply), rawEval, depth, b);
     }
     return bestScore;
 }
@@ -598,18 +716,19 @@ int Search::qsearch(Position& pos, int alpha, int beta, int ply, int qdepth) {
         }
     }
 
-    int bestScore, staticEval = VALUE_NONE;
+    int bestScore, staticEval = VALUE_NONE, rawEval = VALUE_NONE;
     if (inCheck) {
         if (qdepth >= qLimit + 3) return ev.evaluate(pos);
         bestScore = -VALUE_INF;
     } else {
-        staticEval = (ttHit && tte.eval != VALUE_NONE) ? int(tte.eval) : ev.evaluate(pos);
+        rawEval = (ttHit && tte.eval != VALUE_NONE) ? int(tte.eval) : ev.evaluate(pos);
+        staticEval = corrected(pos, rawEval);
         bestScore = staticEval;
         if (ttHit && ttScore != VALUE_NONE &&
             ((tte.bound() == BOUND_LOWER && ttScore > bestScore) || (tte.bound() == BOUND_UPPER && ttScore < bestScore)))
             bestScore = ttScore;
         if (bestScore >= beta) {
-            if (!ttHit) tt->store(slot, key, MOVE_NONE, scoreToTT(bestScore, ply), staticEval, 0, BOUND_LOWER);
+            if (!ttHit) tt->store(slot, key, MOVE_NONE, scoreToTT(bestScore, ply), rawEval, 0, BOUND_LOWER);
             return bestScore;
         }
         if (bestScore > alpha) alpha = bestScore;
@@ -621,6 +740,7 @@ int Search::qsearch(Position& pos, int alpha, int beta, int ply, int qdepth) {
     int legalCount = 0;
 
     auto tryMove = [&](Move m) -> bool {  // returns true on beta cutoff
+        pushStack(pos, m, ply);
         pos.makeMove(m);
         int score = -qsearch(pos, -beta, -alpha, ply + 1, qdepth + 1);
         pos.unmakeMove(m);
@@ -676,7 +796,7 @@ int Search::qsearch(Position& pos, int alpha, int beta, int ply, int qdepth) {
 
     const Bound b = bestScore >= beta ? BOUND_LOWER : (bestScore > origAlpha ? BOUND_EXACT : BOUND_UPPER);
     slot = tt->probe(key, ttHit, tte);
-    tt->store(slot, key, bestMove, scoreToTT(bestScore, ply), staticEval, 0, b);
+    tt->store(slot, key, bestMove, scoreToTT(bestScore, ply), rawEval, 0, b);
     return bestScore;
 }
 
@@ -736,15 +856,19 @@ SearchResult Search::think(Position& pos, const SearchLimits& lim) {
 
     // Asymmetric personality evaluations are not valid for the other colour: drop stale entries.
     const bool asymmetric = cfg.mode != Mode::Max || cfg.dynamicMood;
-    if (asymmetric && lastRootColor >= 0 && lastRootColor != int(rootColor)) tt->clear();
+    if (asymmetric && lastRootColor >= 0 && lastRootColor != int(rootColor)) {
+        tt->clear();
+        hist->clearCorrection();
+    }
 
     configure(pos);
     tt->newSearch();
     activeHelpers = 0;
     std::memset(killers, 0, sizeof(killers));
-    for (auto& a : history)
+    for (auto& a : hist->quiet)
         for (auto& b : a)
             for (int& h : b) h /= 2;
+    resetStack(pos);
 
     MoveList legal;
     generateLegal(pos, legal);
@@ -990,15 +1114,18 @@ std::vector<int> Search::verifyCandidates(Position& pos, const std::vector<RootL
     TranspositionTable* const mainTT = tt;
     tt = &checkTT;  // keep scores from the handicapped search out of the check
     tt->clear();
+    useCorrection = false;
 
     std::vector<int> scores;
     for (const RootLine& L : lines) {
+        pushStack(pos, L.move, 0);
         pos.makeMove(L.move);
         scores.push_back(-search(pos, -VALUE_INF, VALUE_INF, 2, 1, false));
         pos.unmakeMove(L.move);
     }
 
     tt = mainTT;
+    useCorrection = true;
     stopFlag = wasStopped;
     timed = wasTimed;
     nodeLimit = savedNodeLimit;
