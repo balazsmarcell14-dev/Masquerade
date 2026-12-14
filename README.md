@@ -77,7 +77,7 @@ Each style changes two things:
 |---|---|
 | `max` | Full strength, objective play. Neutral weights, no handicap, no style margin. |
 | `aggressive` | Relentless attacker. King-attack weight ×2.1, forward piece activity ×2.2, mobility and threats raised. Sacrificed pawns and minor pieces count less while its king attack is strong. It gives itself more credit for compensation after a sacrifice, prefers to keep pieces on the board and likes opposite-side castling. Contempt +45. From moves within 30 cp of the best it favours checks, pressure on the king and sacrifices, and avoids retreats and trades. |
-| `human` | Simulates a player of rating `TargetElo` (400–2500). Search depth (1–10 ply), how many follow-up captures it calculates, quiet checks (only from 1800), number of candidate moves (10 at 400, 4 at 2500), evaluation noise and the "temperature" of its move choice all scale smoothly with rating. It picks among the candidates by softmax sampling with human biases: it likes captures, recaptures, checks, obvious threats, developing moves, castling and central pawn pushes, and it tends to miss quiet retreats. At 1200, a move that drops a pawn is about a third as likely as the best move, and one that drops a queen is practically never chosen. |
+| `human` | Simulates a player of rating `TargetElo` (400–2500). Search depth (1–10 ply), how many follow-up captures it calculates, quiet checks (only from 1800), number of candidate moves (10 at 400, 4 at 2500), evaluation noise and the "temperature" of its move choice all scale smoothly with rating. It picks among the candidates by softmax sampling with human biases: it likes captures, recaptures, checks, obvious threats, developing moves, castling and central pawn pushes, and it tends to miss quiet retreats. On most turns it also does a quick check for hanging pieces, missed free material and mate in one, and rejects moves that lose two pawns or more. Stronger settings remember to do this more often (45% of turns at 400, 80% at 1100, 93% at 1600), so weak settings still make real blunders. |
 | `solid` | Positional squeezer. King safety ×1.5, pawn structure ×1.5, bishop pair and outposts ×1.25, more weight on space. It gives itself only 55% credit for compensation after a sacrifice and slightly prefers low tension. From moves within 15 cp of the best it picks the least complex, castles early and avoids speculative moves. |
 | `chaos` | Gambits and complications. Rewards tension (pieces under attack), unbalanced material and pawn structures, opposite-side castling, a little evaluation noise, 150% credit for sacrifice compensation, and avoids trades. Contempt +60. From moves within 45 cp of the best it picks the most complex and double-edged. |
 | `grinder` | Endgame technician. Passed pawns ×1.75, endgame king activity ×2.2, pawn weaknesses ×1.4. A strong trade bonus when ahead (it keeps pieces on when behind). Prefers trades and passed-pawn pushes, and patiently presses small edges. Contempt +25. |
@@ -181,8 +181,8 @@ legal moves, and longer still while its best move keeps changing or its score is
   thread).
 * **Tactics:** solves 18 of 19 positions taken from the first 20 "Win At Chess" tests, at 1 s per
   move.
-* **Ratings rank in the right order:** `human 1600` beat `human 800` 6–0, and `max` beat
-  `human 2000` 4–0. The ratings are approximate. They were tuned so that stronger settings
+* **Ratings rank in the right order:** over 24 games each, `human 600` scored 16.5/24 against
+  `human 400`, `human 1100` beat `human 600` 24–0 and `human 1600` scored 21/24 against `human 1100`. The ratings are approximate. They were tuned so that stronger settings
   reliably beat weaker ones, not measured against rated human players.
 * **Styles cost some strength:** in 4-game matches at 8 s + 0.08 s, `max` beat `aggressive` and
   `chaos` 4–0 and `solid` 3–1, while `grinder` scored 2.5–1.5 against `max`.

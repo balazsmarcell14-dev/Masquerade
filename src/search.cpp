@@ -74,6 +74,7 @@ std::string uciScore(int s) {
 }
 
 Search::Search() {
+    checkTT.resize(1);
     for (int d = 0; d < 64; ++d)
         for (int m = 0; m < 64; ++m)
             lmrTable[d][m] = (d && m) ? int(0.75 + std::log(double(d)) * std::log(double(m)) / 2.25) : 0;
@@ -180,6 +181,7 @@ void Search::configure(const Position& pos) {
         human.quietChecks = elo >= 1800;
         human.temperature = 12.0 + 190.0 * std::pow(x, 1.5);
         human.biasWeight = (2600 - elo) / 2200.0;
+        human.blunderCheck = 1.0 - 0.55 * std::pow(x, 2.5);  // 400: 45%, 1100: 80%, 1600: 93%
         P.noise = (2500 - elo) / 30;
         qLimit = human.qLimit;
         quietChecks = human.quietChecks;
@@ -884,6 +886,35 @@ const RootLine& Search::pickStyle(Position& pos, const std::vector<RootLine>& li
     return lines[bestIdx];
 }
 
+// Scores each candidate with a short tactical search that ignores the human-mode handicaps (no noise,
+// full capture sequences). It sees hanging pieces, missed free material and mate in one, not deep tactics.
+std::vector<int> Search::verifyCandidates(Position& pos, const std::vector<RootLine>& lines) {
+    const bool wasStopped = stopFlag;
+    const bool wasTimed = timed;
+    const uint64_t savedNodeLimit = nodeLimit;
+    stopFlag = false;
+    timed = false;
+    nodeLimit = 0;
+    qLimit = 1000;
+    quietChecks = true;
+    ev.params = EvalParams{};
+    std::swap(tt, checkTT);  // keep scores from the handicapped search out of the check
+    tt.clear();
+
+    std::vector<int> scores;
+    for (const RootLine& L : lines) {
+        pos.makeMove(L.move);
+        scores.push_back(-search(pos, -VALUE_INF, VALUE_INF, 2, 1, false));
+        pos.unmakeMove(L.move);
+    }
+
+    std::swap(tt, checkTT);
+    stopFlag = wasStopped;
+    timed = wasTimed;
+    nodeLimit = savedNodeLimit;
+    return scores;
+}
+
 const RootLine& Search::pickHuman(Position& pos, const std::vector<RootLine>& lines, std::string& note) {
     const Color us = pos.sideToMove(), them = ~us;
     const double T = human.temperature, w = human.biasWeight;
@@ -929,6 +960,19 @@ const RootLine& Search::pickHuman(Position& pos, const std::vector<RootLine>& li
         if (pt == KING && !isCastle(m) && middlegame) b -= 40;
         util[i] = (s + w * b) / T;
     }
+    // Most turns the player double-checks the move and rejects anything that drops two pawns or more;
+    // the stronger the player, the more often. Smaller inaccuracies are left to chance.
+    size_t rejected = 0;
+    std::uniform_real_distribution<double> coin(0.0, 1.0);
+    if (lines.size() > 1 && coin(rng) < human.blunderCheck) {
+        const std::vector<int> safety = verifyCandidates(pos, lines);
+        const int safest = *std::max_element(safety.begin(), safety.end());
+        for (size_t i = 0; i < lines.size(); ++i)
+            if (safest - safety[i] >= 200) {
+                util[i] = -1e9;
+                ++rejected;
+            }
+    }
     const double mx = *std::max_element(util.begin(), util.end());
     double sum = 0;
     for (double& u : util) sum += (u = std::exp(u - mx));
@@ -945,6 +989,7 @@ const RootLine& Search::pickHuman(Position& pos, const std::vector<RootLine>& li
     os << "human " << elo << ": plays " << Position::uci(lines[idx].move) << " (candidate " << (idx + 1) << "/"
        << lines.size() << ", p=" << 100.0 * util[idx] / sum << "%, " << lines[idx].score << "cp; engine best "
        << Position::uci(lines[0].move) << " " << lines[0].score << "cp, depth " << lines[0].depth << ")";
+    if (rejected) os << ", rejected " << rejected << " as blunders";
     note = os.str();
     return lines[idx];
 }

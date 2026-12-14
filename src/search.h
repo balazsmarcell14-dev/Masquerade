@@ -75,6 +75,7 @@ struct HumanProfile {
     bool quietChecks = true;
     double temperature = 1.0;
     double biasWeight = 0.0;
+    double blunderCheck = 1.0;  // chance per move of double-checking candidates for big blunders
 };
 
 class Search {
@@ -98,6 +99,7 @@ public:
 
 private:
     TranspositionTable tt;
+    TranspositionTable checkTT;  // small separate table for the human blunder check
     Evaluator ev;
     StyleProfile style;
     HumanProfile human;
@@ -147,6 +149,7 @@ private:
 
     const RootLine& pickStyle(Position& pos, const std::vector<RootLine>& lines, std::string& note);
     const RootLine& pickHuman(Position& pos, const std::vector<RootLine>& lines, std::string& note);
+    std::vector<int> verifyCandidates(Position& pos, const std::vector<RootLine>& lines);
     void emitInfo(const std::vector<RootLine>& lines, int count);
     void send(const std::string& s);
 };

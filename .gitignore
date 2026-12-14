@@ -5,3 +5,9 @@ build/
 *.exe
 masquerade
 *.pgn
+# python cache
+__pycache__/
+# frozen baseline binaries and local test output (never committed)
+baselines/
+test-runs/
+tools/bin/
