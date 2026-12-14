@@ -60,6 +60,49 @@ In `config.yml`, set `engine.dir`/`engine.name` to point at the binary and add, 
 
 ---
 
+## Cheat sheet: which mode to use
+
+| You want to… | Mode | Also set |
+|---|---|---|
+| Analyse a game or find the best move | `max` | `Threads` to your core count, `MultiPV` 3 to compare lines |
+| Get the strongest opponent or run a bot at full strength | `max` | `Threads` to your core count |
+| Play an opponent you can beat | `human` | `TargetElo`: start low and raise it as you win |
+| Practise defending against attacks | `aggressive` | |
+| Practise against a patient, positional player | `solid` | |
+| Get wild, unbalanced games full of tactics | `chaos` | |
+| Practise endgames and long, grinding games | `grinder` | |
+
+### Switching modes during a game
+
+You can change `Mode` between moves. **To play the strongest moves, stay on `max` the whole game.**
+The other choices below are for style. They follow from what each mode is designed to do, and
+switching mid-game has not been tested.
+
+| Stage or situation | Strongest | For style |
+|---|---|---|
+| Opening | `max` | `chaos` for gambits, `solid` for a quiet start |
+| Middlegame | `max` | `aggressive` to attack the king, `solid` to keep control |
+| Endgame | `max` | `grinder` to press a small edge |
+| You are ahead | `max` | `solid` or `grinder` to simplify and hold on |
+| You are behind | `max` | `chaos` to muddy the position |
+
+To have this adjust on its own, turn on `DynamicMood` instead: it reacts to the score, not to the
+stage of the game.
+
+### Tips
+
+* **Not sure?** Use `max`.
+* **For analysis, stick to `max`.** The other styles value positions differently and may play a move
+  that is not the one they score highest.
+* **The styles are still strong.** `aggressive`, `solid`, `chaos` and `grinder` change how the engine
+  plays, not how hard it tries. For an easier game, use `human`.
+* **`TargetElo` is not a real-world rating.** A higher number beats a lower one, but 1200 here may not
+  feel like a 1200 player online.
+* **`DynamicMood`** adds more risk when the engine is behind and more caution when it is ahead. Turn
+  it on for livelier games and leave it off for analysis.
+
+---
+
 ## Personalities
 
 Each style changes two things:
