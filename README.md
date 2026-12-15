@@ -205,6 +205,7 @@ Example output (`explain`):
 | `src/position.*` | Board state, Zobrist hashing (including a separate pawn key), make/unmake, FEN, castling rights, en passant, legality via pins/checkers, SEE, SAN, threefold/50-move/insufficient-material rules |
 | `src/movegen.*` | Bitboard pseudo-legal generation (all, captures, quiets) plus a legality filter |
 | `src/perft.cpp` | `perft`, divide, and the 21-position verification suite (start position, Kiwipete, positions 3–6, illegal en passant, castling through check, underpromotions, stalemate traps…) |
+| `src/eval_weights.h`, `tuner/` | The evaluation's weights, and the separate Texel tuner that fits them from game results (see `tuner/README.md`). The tuner is not part of the engine |
 | `src/eval.*` | Tapered evaluation (middlegame/endgame by game phase): material + piece-square tables; cached pawn structure (passed, isolated, doubled, backward, connected/phalanx chains); king safety (attack units on the king zone, safe checks, weak squares, shelter, pawn storms, open files); mobility; outposts; bishop pair; bad bishop; rooks on open/semi-open files and the 7th; space and centre control; threats; endgame king activity; mop-up; drawish-endgame scaling; personality style terms |
 | `src/tt.h` | Transposition table: 2-entry buckets, replacement by depth and age, mate scores adjusted by distance from the root. Shared by all threads without locks (each entry is stored XOR-checked against its key, so a half-written entry reads as a miss) |
 | `src/search.*` | Iterative deepening, aspiration windows, PVS, quiescence (captures, queen promotions, check evasions, quiet checks at the first ply). Pruning: null move, ProbCut, reverse futility, razoring, futility, late-move, history and SEE pruning, mate distance. Depth: late-move reductions with a deeper or shallower re-search, singular and check extensions, internal iterative reduction. Move ordering: hash move, captures by MVV-LVA, SEE and capture history, killers, countermoves, history and continuation history. Also contempt, MultiPV, time management, the style/human move pickers, and Lazy SMP helper threads (the main thread picks the move; helpers only feed the shared hash table) |
@@ -221,31 +222,40 @@ counts the main thread's nodes only).
 
 ## Measured results (from my own test runs)
 
-Measured with v1.2 on a Ryzen 7 5700X, MSVC build, unless a line says otherwise.
+Measured with v1.3 on a Ryzen 7 5700X, MSVC build, unless a line says otherwise.
 
-* **Rating:** about **2930 ± 72** on Stockfish 19's `UCI_Elo` scale, one thread, 10 s + 0.1 s per
-  game (80 games against the 2850 setting: 43 wins, 12 draws, 25 losses). This is not a chess.com,
-  FIDE or engine-list rating. Measure it yourself with `python tools/rating_match.py <stockfish>`.
-* **Rating with 4 threads:** about **3014 ± 63** on the same scale and time control (80 games, 40
-  each against 3000 and 3100: 23 wins, 26 draws, 31 losses; add `--threads 4` to the script).
+* **Rating:** about **2952 ± 48** on Stockfish 19's `UCI_Elo` scale, one thread, 10 s + 0.1 s per
+  game (160 games: 41 wins, 18 draws, 21 losses against the 2850 setting and 25, 22, 33 against
+  3000). This is not a chess.com, FIDE or engine-list rating. Measure it yourself with
+  `python tools/rating_match.py <stockfish>`. v1.2 measured 2930 ± 72, so the large self-play gain
+  of v1.3 is much smaller on this scale.
+* **Rating with 4 threads** (measured with v1.2): about **3014 ± 63** on the same scale and time
+  control (80 games, 40 each against 3000 and 3100: 23 wins, 26 draws, 31 losses; add `--threads 4`
+  to the script).
 * **Gains between versions** (self-play, so usually larger than against other engines):
 
   | Version | Change | Gain |
   |---|---|---|
   | v1.1 | Multi-core search | +209 ± 55 Elo, 4 threads against 1 (106 games, 5 s + 0.05 s) |
   | v1.2 | Better search | +61 ± 34 Elo over v1.1, one thread (191 games, 5 s + 0.05 s) |
+  | v1.3 | Evaluation weights fitted from game results | +134 ± 57 Elo over v1.2, one thread (106 games, 5 s + 0.05 s) |
 
 * **Perft:** all 21 suite positions match the published counts. Raw move generation runs at about
   140 M nodes/s.
 * **Search speed:** about 1.6 M nodes/s (`bench`, one thread).
 * **Tactics** (measured with v1.0): 18 of 19 positions taken from the first 20 "Win At Chess" tests,
   at 1 s per move.
-* **Human ratings rank in the right order:** over 24 games each, `human 600` scored 16/24 against
-  `human 400`, `human 1100` scored 23.5/24 against `human 600` and `human 1600` scored 22.5/24
-  against `human 1100`. The ratings are approximate. They were tuned so that stronger settings
-  reliably beat weaker ones, not measured against rated human players.
+* **Human ratings rank in the right order:** over 24 games each, `human 600` scored 15.5/24 against
+  `human 400`, `human 1100` scored 22/24 against `human 600` and `human 1600` scored 24/24 against
+  `human 1100`. The ratings are approximate. They were tuned so that stronger settings reliably beat
+  weaker ones, not measured against rated human players.
+* **The styles gained too:** against the same setting in v1.2, over 60 games each, `aggressive` scored
+  48.5, `chaos` 40.5, `solid` 35.5 and `grinder` 33.5. `human` at 600, 1100 and 1600 scored 28.5,
+  35.5 and 32.5, about the same as before.
 * **Styles cost some strength** (measured with v1.0, too few games to rank them): in 4-game matches
   at 8 s + 0.08 s, `max` beat `aggressive` and `chaos` 4–0 and `solid` 3–1, while `grinder` scored
   2.5–1.5 against `max`.
 * **The styles really differ:** over 200 opening positions at depth 10, the chosen move differed
-  from `max`'s in 56% (`aggressive`), 47% (`solid`), 54% (`chaos`) and 52% (`grinder`) of them.
+  from `max`'s in 52% (`aggressive`), 53% (`solid`), 55% (`chaos`), 53% (`grinder`) and 82%
+  (`human 1600`) of them. `DynamicMood` changed the move in 30% of 200 positions where one side went
+  on to win.
