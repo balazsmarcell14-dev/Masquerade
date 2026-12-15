@@ -229,9 +229,9 @@ Measured with v1.3 on a Ryzen 7 5700X, MSVC build, unless a line says otherwise.
   3000). This is not a chess.com, FIDE or engine-list rating. Measure it yourself with
   `python tools/rating_match.py <stockfish>`. v1.2 measured 2930 ± 72, so the large self-play gain
   of v1.3 is much smaller on this scale.
-* **Rating with 4 threads** (measured with v1.2): about **3014 ± 63** on the same scale and time
-  control (80 games, 40 each against 3000 and 3100: 23 wins, 26 draws, 31 losses; add `--threads 4`
-  to the script).
+* **Rating with 4 threads:** about **3014 ± 64** on the same scale and time control (80 games, 40
+  each against 3000 and 3100: 23 wins, 26 draws, 31 losses; add `--threads 4` to the script). v1.2
+  measured the same, 3014 ± 63.
 * **Gains between versions** (self-play, so usually larger than against other engines):
 
   | Version | Change | Gain |
