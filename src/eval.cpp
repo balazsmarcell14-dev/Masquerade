@@ -1,5 +1,13 @@
 #include "eval.h"
 
+#ifdef MASQ_TRACE
+#include "eval_trace.h"
+thread_local EvalTrace* gTrace = nullptr;
+#define TR(stmt) do { if (gTrace) { stmt; } } while (0)
+#else
+#define TR(stmt) do { } while (0)
+#endif
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -7,132 +15,13 @@
 
 namespace {
 
-struct Score {
-    int mg = 0, eg = 0;
-    constexpr Score() = default;
-    constexpr Score(int m, int e) : mg(m), eg(e) {}
-    constexpr Score operator+(Score o) const { return {mg + o.mg, eg + o.eg}; }
-    constexpr Score operator-(Score o) const { return {mg - o.mg, eg - o.eg}; }
-    constexpr Score operator*(int k) const { return {mg * k, eg * k}; }
-    Score& operator+=(Score o) { mg += o.mg; eg += o.eg; return *this; }
-    Score& operator-=(Score o) { mg -= o.mg; eg -= o.eg; return *this; }
-    Score scaled(int pct) const { return {mg * pct / 100, eg * pct / 100}; }
-};
-constexpr Score S(int m, int e) { return Score(m, e); }
+using namespace EvalW;
 
-constexpr int MatMg[6] = {82, 337, 365, 477, 1025, 0};
-constexpr int MatEg[6] = {94, 281, 297, 512, 936, 0};
 constexpr int PhaseInc[6] = {0, 1, 1, 2, 4, 0};
-
-// Piece-square tables, index 0 = a8 (from White's point of view, flipped for White at lookup).
-constexpr int PstMg[6][64] = {
-    {  0,   0,   0,   0,   0,   0,  0,   0,
-      98, 134,  61,  95,  68, 126, 34, -11,
-      -6,   7,  26,  31,  65,  56, 25, -20,
-     -14,  13,   6,  21,  23,  12, 17, -23,
-     -27,  -2,  -5,  12,  17,   6, 10, -25,
-     -26,  -4,  -4, -10,   3,   3, 33, -12,
-     -35,  -1, -20, -23, -15,  24, 38, -22,
-       0,   0,   0,   0,   0,   0,  0,   0},
-    {-167, -89, -34, -49,  61, -97, -15, -107,
-      -73, -41,  72,  36,  23,  62,   7,  -17,
-      -47,  60,  37,  65,  84, 129,  73,   44,
-       -9,  17,  19,  53,  37,  69,  18,   22,
-      -13,   4,  16,  13,  28,  19,  21,   -8,
-      -23,  -9,  12,  10,  19,  17,  25,  -16,
-      -29, -53, -12,  -3,  -1,  18, -14,  -19,
-     -105, -21, -58, -33, -17, -28, -19,  -23},
-    {-29,   4, -82, -37, -25, -42,   7,  -8,
-     -26,  16, -18, -13,  30,  59,  18, -47,
-     -16,  37,  43,  40,  35,  50,  37,  -2,
-      -4,   5,  19,  50,  37,  37,   7,  -2,
-      -6,  13,  13,  26,  34,  12,  10,   4,
-       0,  15,  15,  15,  14,  27,  18,  10,
-       4,  15,  16,   0,   7,  21,  33,   1,
-     -33,  -3, -14, -21, -13, -12, -39, -21},
-    { 32,  42,  32,  51, 63,  9,  31,  43,
-      27,  32,  58,  62, 80, 67,  26,  44,
-      -5,  19,  26,  36, 17, 45,  61,  16,
-     -24, -11,   7,  26, 24, 35,  -8, -20,
-     -36, -26, -12,  -1,  9, -7,   6, -23,
-     -45, -25, -16, -17,  3,  0,  -5, -33,
-     -44, -16, -20,  -9, -1, 11,  -6, -71,
-     -19, -13,   1,  17, 16,  7, -37, -26},
-    {-28,   0,  29,  12,  59,  44,  43,  45,
-     -24, -39,  -5,   1, -16,  57,  28,  54,
-     -13, -17,   7,   8,  29,  56,  47,  57,
-     -27, -27, -16, -16,  -1,  17,  -2,   1,
-      -9, -26,  -9, -10,  -2,  -4,   3,  -3,
-     -14,   2, -11,  -2,  -5,   2,  14,   5,
-     -35,  -8,  11,   2,   8,  15,  -3,   1,
-      -1, -18,  -9,  10, -15, -25, -31, -50},
-    {-65,  23,  16, -15, -56, -34,   2,  13,
-      29,  -1, -20,  -7,  -8,  -4, -38, -29,
-      -9,  24,   2, -16, -20,   6,  22, -22,
-     -17, -20, -12, -27, -30, -25, -14, -36,
-     -49,  -1, -27, -39, -46, -44, -33, -51,
-     -14, -14, -22, -46, -44, -30, -15, -27,
-       1,   7,  -8, -64, -43, -16,   9,   8,
-     -15,  36,  12, -54,   8, -28,  24,  14}};
-
-constexpr int PstEg[6][64] = {
-    {  0,   0,   0,   0,   0,   0,   0,   0,
-     178, 173, 158, 134, 147, 132, 165, 187,
-      94, 100,  85,  67,  56,  53,  82,  84,
-      32,  24,  13,   5,  -2,   4,  17,  17,
-      13,   9,  -3,  -7,  -7,  -8,   3,  -1,
-       4,   7,  -6,   1,   0,  -5,  -1,  -8,
-      13,   8,   8,  10,  13,   0,   2,  -7,
-       0,   0,   0,   0,   0,   0,   0,   0},
-    {-58, -38, -13, -28, -31, -27, -63, -99,
-     -25,  -8, -25,  -2,  -9, -25, -24, -52,
-     -24, -20,  10,   9,  -1,  -9, -19, -41,
-     -17,   3,  22,  22,  22,  11,   8, -18,
-     -18,  -6,  16,  25,  16,  17,   4, -18,
-     -23,  -3,  -1,  15,  10,  -3, -20, -22,
-     -42, -20, -10,  -5,  -2, -20, -23, -44,
-     -29, -51, -23, -15, -22, -18, -50, -64},
-    {-14, -21, -11,  -8, -7,  -9, -17, -24,
-      -8,  -4,   7, -12, -3, -13,  -4, -14,
-       2,  -8,   0,  -1, -2,   6,   0,   4,
-      -3,   9,  12,   9, 14,  10,   3,   2,
-      -6,   3,  13,  19,  7,  10,  -3,  -9,
-     -12,  -3,   8,  10, 13,   3,  -7, -15,
-     -14, -18,  -7,  -1,  4,  -9, -15, -27,
-     -23,  -9, -23,  -5, -9, -16,  -5, -17},
-    { 13, 10, 18, 15, 12,  12,   8,   5,
-      11, 13, 13, 11, -3,   3,   8,   3,
-       7,  7,  7,  5,  4,  -3,  -5,  -3,
-       4,  3, 13,  1,  2,   1,  -1,   2,
-       3,  5,  8,  4, -5,  -6,  -8, -11,
-      -4,  0, -5, -1, -7, -12,  -8, -16,
-      -6, -6,  0,  2, -9,  -9, -11,  -3,
-      -9,  2,  3, -1, -5, -13,   4, -20},
-    { -9,  22,  22,  27,  27,  19,  10,  20,
-     -17,  20,  32,  41,  58,  25,  30,   0,
-     -20,   6,   9,  49,  47,  35,  19,   9,
-       3,  22,  24,  45,  57,  40,  57,  36,
-     -18,  28,  19,  47,  31,  34,  39,  23,
-     -16, -27,  15,   6,   9,  17,  10,   5,
-     -22, -23, -30, -16, -16, -23, -36, -32,
-     -33, -28, -22, -43,  -5, -32, -20, -41},
-    {-74, -35, -18, -18, -11,  15,   4, -17,
-     -12,  17,  14,  17,  17,  38,  23,  11,
-      10,  17,  23,  15,  20,  45,  44,  13,
-      -8,  22,  24,  27,  26,  33,  26,   3,
-     -18,  -4,  21,  24,  27,  23,   9, -11,
-     -19,  -3,  11,  21,  23,  16,   7,  -9,
-     -27, -11,   4,  13,  14,   4,  -5, -17,
-     -53, -34, -21, -11, -28, -14, -24, -43}};
-
-constexpr Score MobW[5] = {S(0, 0), S(4, 4), S(5, 5), S(2, 4), S(1, 2)};
-constexpr int MobBase[5] = {0, 4, 6, 7, 13};
-constexpr int AttW[5] = {0, 2, 2, 3, 5};
-constexpr Score ActBonus[5] = {S(0, 0), S(6, 2), S(4, 2), S(3, 2), S(2, 2)};
-constexpr int Connected[8] = {0, 4, 6, 10, 18, 32, 55, 0};
-constexpr int PassedMg[8] = {0, 3, 6, 10, 20, 40, 70, 0};
-constexpr int PassedEg[8] = {0, 8, 12, 20, 40, 70, 110, 0};
+// Fixed piece values for game-phase style decisions (drawishness, trades); not tuned.
+constexpr int NpmValue[6] = {0, 337, 365, 477, 1025, 0};
 constexpr int MaxNonPawnMaterial = 2 * (2 * 337 + 2 * 365 + 2 * 477 + 1025);
+constexpr int DangerCap = 500, DangerDiv = 96, DangerGate = 32;
 
 inline int taper(Score s, int phase) { return (s.mg * phase + s.eg * (24 - phase)) / 24; }
 
@@ -157,10 +46,15 @@ void Evaluator::clearCache() { std::fill(pawnTable.begin(), pawnTable.end(), Paw
 const Evaluator::PawnEntry& Evaluator::probePawns(const Position& pos) {
     const Key k = pos.pawnKey();
     PawnEntry& e = pawnTable[k & (pawnTable.size() - 1)];
+#ifdef MASQ_TRACE
+    if (e.key == k && !gTrace) return e;
+#else
     if (e.key == k) return e;
+#endif
     e.key = k;
     for (int c = 0; c < 2; ++c) {
         const Color us = Color(c), them = ~us;
+        [[maybe_unused]] const float sg = c == WHITE ? 1.0f : -1.0f;
         const Bitboard our = pos.pieces(us, PAWN), their = pos.pieces(them, PAWN);
         e.attacks[c] = BB::pawnAttacksBB(us, our);
         e.attackSpan[c] = 0;
@@ -178,17 +72,24 @@ const Evaluator::PawnEntry& Evaluator::probePawns(const Position& pos) {
             const bool phalanx = (our & adj & rankBB(s)) != 0;
             const bool opposed = (their & BB::ForwardFile[us][s]) != 0;
 
-            if (doubled) sc += S(-11, -24);
+            if (doubled) {
+                sc += Doubled;
+                TR(gTrace->doubled += sg);
+            }
             if (isolated) {
-                sc += opposed ? S(-10, -14) : S(-18, -18);
+                sc += opposed ? IsolatedOpposed : Isolated;
+                TR((opposed ? gTrace->isolatedOpposed : gTrace->isolated) += sg);
             } else if (!supporters && !phalanx) {
                 const int stop = s + pawnPush(us);
                 const bool noBackSupport = !(our & (BB::PawnAttackSpan[them][s] | (adj & rankBB(s))));
-                if (noBackSupport && (BB::PawnAttacks[us][stop] & their)) sc += S(-9, -12);
+                if (noBackSupport && (BB::PawnAttacks[us][stop] & their)) {
+                    sc += Backward;
+                    TR(gTrace->backward += sg);
+                }
             }
             if (supporters || phalanx) {
-                int v = Connected[r] * (phalanx ? 3 : 2) / 2 + 4 * popcount(supporters);
-                sc += S(v, v * 3 / 4);
+                sc += Connected[r] * (phalanx ? 3 : 2) / 2 + Supported * popcount(supporters);
+                TR(gTrace->connected[r] += sg * (phalanx ? 1.5f : 1.0f); gTrace->supported += sg * popcount(supporters));
             }
             if (!doubled && !(their & BB::PassedMask[us][s])) e.passed[c] |= sqBB(s);
         }
@@ -211,19 +112,23 @@ int Evaluator::evalImpl(const Position& pos, EvalTerms* T) {
     Score mat[2], psq[2];
     int cnt[2][6] = {};
     int phase = 0, npmVal[2] = {0, 0};
-    for (int c = 0; c < 2; ++c)
+    for (int c = 0; c < 2; ++c) {
+        [[maybe_unused]] const float sg = c == WHITE ? 1.0f : -1.0f;
         for (int pt = PAWN; pt <= KING; ++pt) {
             Bitboard b = pos.pieces(Color(c), PieceType(pt));
             cnt[c][pt] = popcount(b);
             phase += PhaseInc[pt] * cnt[c][pt];
-            mat[c] += S(MatMg[pt], MatEg[pt]) * cnt[c][pt];
-            if (pt != PAWN) npmVal[c] += MatMg[pt] * cnt[c][pt];
+            mat[c] += Material[pt] * cnt[c][pt];
+            npmVal[c] += NpmValue[pt] * cnt[c][pt];
+            TR(gTrace->material[pt] += sg * float(cnt[c][pt]));
             while (b) {
-                int s = popLsb(b);
-                int idx = c == WHITE ? (s ^ 56) : s;
+                const int s = popLsb(b);
+                const int idx = c == WHITE ? (s ^ 56) : s;
                 psq[c] += S(PstMg[pt][idx], PstEg[pt][idx]);
+                TR(gTrace->pst[pt][idx] += sg);
             }
         }
+    }
     phase = std::min(phase, 24);
 
     const PawnEntry& pe = probePawns(pos);
@@ -246,6 +151,7 @@ int Evaluator::evalImpl(const Position& pos, EvalTerms* T) {
     Score mob[2], pcs[2], act[2], thr[2], spc[2], kingS[2], passed[2], kEg[2];
     for (int c = 0; c < 2; ++c) {
         const Color us = Color(c), them = ~us;
+        [[maybe_unused]] const float sg = c == WHITE ? 1.0f : -1.0f;
         const Bitboard mobArea = ~(pos.pieces(us, PAWN) | pos.pieces(us, KING) | pe.attacks[them]);
         const Bitboard ourQ = pos.pieces(us, QUEEN), ourR = pos.pieces(us, ROOK);
         for (int pt = KNIGHT; pt <= QUEEN; ++pt) {
@@ -261,56 +167,95 @@ int Evaluator::evalImpl(const Position& pos, EvalTerms* T) {
                 attacked2[c] |= attackedBy[c][6] & a;
                 attackedBy[c][pt] |= a;
                 attackedBy[c][6] |= a;
-                mob[c] += MobW[pt] * (popcount(a & mobArea) - MobBase[pt]);
+                const int n = popcount(a & mobArea);
+                mob[c] += Mobility[pt][n];
+                TR(gTrace->mobility[pt][n] += sg);
                 if (a & kingZone[them]) {
+                    const int hits = popcount(a & kingZone[them]);
                     attackers[c]++;
-                    attackUnits[c] += AttW[pt] * popcount(a & kingZone[them]);
+                    attackUnits[c] += KingAttackWeight[pt] * hits;
+                    TR(gTrace->danger[them].hits[pt] += float(hits));
                 }
                 const int r = relRank(us, s);
-                if (r >= 4) act[c] += ActBonus[pt];
+                if (r >= 4) {
+                    act[c] += Activity[pt];
+                    TR(gTrace->activity[pt] += sg);
+                }
 
                 if (pt == KNIGHT || pt == BISHOP) {
-                    if (r >= 3 && r <= 5 && (pe.attacks[c] & sqBB(s)) && !(pe.attackSpan[them] & sqBB(s)))
-                        pcs[c] += pt == KNIGHT ? S(30, 18) : S(16, 8);
+                    if (r >= 3 && r <= 5 && (pe.attacks[c] & sqBB(s)) && !(pe.attackSpan[them] & sqBB(s))) {
+                        pcs[c] += pt == KNIGHT ? KnightOutpost : BishopOutpost;
+                        TR((pt == KNIGHT ? gTrace->knightOutpost : gTrace->bishopOutpost) += sg);
+                    }
                     if (pt == BISHOP) {
-                        Bitboard same = (DARK_SQUARES & sqBB(s)) ? DARK_SQUARES : ~DARK_SQUARES;
-                        pcs[c] -= S(2, 4) * popcount(pos.pieces(us, PAWN) & same);
+                        const Bitboard same = (DARK_SQUARES & sqBB(s)) ? DARK_SQUARES : ~DARK_SQUARES;
+                        const int blocked = popcount(pos.pieces(us, PAWN) & same);
+                        pcs[c] += BadBishopPawn * blocked;
+                        TR(gTrace->badBishopPawn += sg * float(blocked));
                     }
                 } else if (pt == ROOK) {
                     const Bitboard f = fileBB(s);
-                    if (!(pos.pieces(us, PAWN) & f)) pcs[c] += (pos.pieces(them, PAWN) & f) ? S(14, 7) : S(28, 10);
+                    if (!(pos.pieces(us, PAWN) & f)) {
+                        const bool semi = (pos.pieces(them, PAWN) & f) != 0;
+                        pcs[c] += semi ? RookSemiOpen : RookOpen;
+                        TR((semi ? gTrace->rookSemiOpen : gTrace->rookOpen) += sg);
+                    }
                     const Bitboard rel7 = us == WHITE ? RANK_7_BB : RANK_2_BB;
-                    if (r == 6 && (relRank(us, ksq[them]) == 7 || (pos.pieces(them, PAWN) & rel7))) pcs[c] += S(10, 24);
+                    if (r == 6 && (relRank(us, ksq[them]) == 7 || (pos.pieces(them, PAWN) & rel7))) {
+                        pcs[c] += RookSeventh;
+                        TR(gTrace->rookSeventh += sg);
+                    }
                 }
             }
         }
-        if (cnt[c][BISHOP] >= 2) pcs[c] += S(30, 55);
+        if (cnt[c][BISHOP] >= 2) {
+            pcs[c] += BishopPair;
+            TR(gTrace->bishopPair += sg);
+        }
     }
 
     // ---- King safety, threats, space, passed pawns, king activity ----
     int tension = 0;
     for (int c = 0; c < 2; ++c) {
         const Color us = Color(c), them = ~us;
+        [[maybe_unused]] const float sg = c == WHITE ? 1.0f : -1.0f;
         const int k = ksq[us];
+        const bool enemyQueen = pos.pieces(them, QUEEN) != 0;
 
         // Attack units against our king, plus safe checks and weak zone squares.
         int units = attackUnits[them];
         const Bitboard safe = ~pos.pieces(them) & ~attackedBy[us][6];
         const Bitboard rChk = BB::rookAttacks(k, occ), bChk = BB::bishopAttacks(k, occ);
-        if ((rChk | bChk) & attackedBy[them][QUEEN] & safe) units += 6;
-        if (rChk & attackedBy[them][ROOK] & safe) units += 5;
-        if (bChk & attackedBy[them][BISHOP] & safe) units += 3;
-        if (BB::KnightAttacks[k] & attackedBy[them][KNIGHT] & safe) units += 3;
+        if ((rChk | bChk) & attackedBy[them][QUEEN] & safe) {
+            units += SafeCheck[QUEEN];
+            TR(gTrace->danger[c].checks[QUEEN] = 1);
+        }
+        if (rChk & attackedBy[them][ROOK] & safe) {
+            units += SafeCheck[ROOK];
+            TR(gTrace->danger[c].checks[ROOK] = 1);
+        }
+        if (bChk & attackedBy[them][BISHOP] & safe) {
+            units += SafeCheck[BISHOP];
+            TR(gTrace->danger[c].checks[BISHOP] = 1);
+        }
+        if (BB::KnightAttacks[k] & attackedBy[them][KNIGHT] & safe) {
+            units += SafeCheck[KNIGHT];
+            TR(gTrace->danger[c].checks[KNIGHT] = 1);
+        }
         const Bitboard defendedByPieces = attackedBy[us][6] & ~(attackedBy[us][KING] & ~attacked2[us]);
-        units += popcount(kingZone[us] & attackedBy[them][6] & ~defendedByPieces);
+        const int weak = popcount(kingZone[us] & attackedBy[them][6] & ~defendedByPieces);
+        units += WeakKingSquare * weak;
+        TR(gTrace->danger[c].weak = float(weak); gTrace->danger[c].attackers = attackers[them];
+           gTrace->danger[c].enemyQueen = enemyQueen);
         int danger = 0;
-        if (attackers[them] >= 2 || (attackers[them] >= 1 && pos.pieces(them, QUEEN) && units >= 8)) {
-            danger = std::min(500, units * units / 6);
-            if (!pos.pieces(them, QUEEN)) danger /= 2;
+        if (attackers[them] >= 2 || (attackers[them] >= 1 && enemyQueen && units >= DangerGate)) {
+            danger = std::min(DangerCap, units * units / DangerDiv);
+            if (!enemyQueen) danger /= 2;
         }
 
         // Pawn shelter, open files and pawn storms around the king.
         int shelter = 0;
+        [[maybe_unused]] int shN[6] = {};  // trace counts: none, near, mid, open file, storm near, storm mid
         const int kf = fileOf(k), kr = relRank(us, k);
         for (int f = std::max(0, kf - 1); f <= std::min(7, kf + 1); ++f) {
             const Bitboard fb = FILE_A_BB << f;
@@ -320,27 +265,51 @@ int Evaluator::evalImpl(const Position& pos, EvalTerms* T) {
                 int rr = relRank(us, popLsb(b));
                 if (rr >= kr && rr < best) best = rr;
             }
-            if (best == 8) shelter -= 20;
-            else shelter += (best - kr <= 1) ? 14 : (best - kr == 2) ? 7 : 0;
-            if (!ours && !theirs) shelter -= 14;
+            if (best == 8) {
+                shelter += ShelterNone;
+                TR(shN[0]++);
+            } else if (best - kr <= 1) {
+                shelter += ShelterNear;
+                TR(shN[1]++);
+            } else if (best - kr == 2) {
+                shelter += ShelterMid;
+                TR(shN[2]++);
+            }
+            if (!ours && !theirs) {
+                shelter += OpenFileNearKing;
+                TR(shN[3]++);
+            }
             int storm = 8;
             for (Bitboard b = theirs; b;) {
                 int rr = relRank(us, popLsb(b));
                 if (rr > kr && rr < storm) storm = rr;
             }
-            if (storm < 8) shelter -= (storm - kr <= 2) ? 14 : (storm - kr == 3) ? 7 : 0;
+            if (storm < 8 && storm - kr <= 2) {
+                shelter += StormNear;
+                TR(shN[4]++);
+            } else if (storm < 8 && storm - kr == 3) {
+                shelter += StormMid;
+                TR(shN[5]++);
+            }
         }
-        if (!pos.pieces(them, QUEEN)) shelter /= 2;
+        if (!enemyQueen) shelter /= 2;
+        TR(const float m = sg * (enemyQueen ? 1.0f : 0.5f); gTrace->shelterNone += m * float(shN[0]);
+           gTrace->shelterNear += m * float(shN[1]); gTrace->shelterMid += m * float(shN[2]);
+           gTrace->openFileNearKing += m * float(shN[3]); gTrace->stormNear += m * float(shN[4]);
+           gTrace->stormMid += m * float(shN[5]));
         kingS[c] = S(shelter - danger, -danger / 4);
 
         // Threats.
         const Bitboard enemyNP = pos.pieces(them) & ~pos.pieces(them, PAWN) & ~pos.pieces(them, KING);
         const Bitboard enemyMajors = pos.pieces(them, ROOK) | pos.pieces(them, QUEEN);
-        thr[c] += S(48, 36) * popcount(attackedBy[c][PAWN] & enemyNP);
-        thr[c] += S(32, 22) * popcount((attackedBy[c][KNIGHT] | attackedBy[c][BISHOP]) & enemyMajors);
-        thr[c] += S(26, 14) * popcount(attackedBy[c][ROOK] & pos.pieces(them, QUEEN));
         const Bitboard targets = pos.pieces(them) & ~pos.pieces(them, KING) & attackedBy[c][6];
-        thr[c] += S(18, 12) * popcount(targets & ~attackedBy[them][6]);
+        const int tPawn = popcount(attackedBy[c][PAWN] & enemyNP);
+        const int tMinor = popcount((attackedBy[c][KNIGHT] | attackedBy[c][BISHOP]) & enemyMajors);
+        const int tRook = popcount(attackedBy[c][ROOK] & pos.pieces(them, QUEEN));
+        const int tHang = popcount(targets & ~attackedBy[them][6]);
+        thr[c] = ThreatByPawn * tPawn + ThreatMinorOnMajor * tMinor + ThreatRookOnQueen * tRook + ThreatHanging * tHang;
+        TR(gTrace->threatByPawn += sg * float(tPawn); gTrace->threatMinorOnMajor += sg * float(tMinor);
+           gTrace->threatRookOnQueen += sg * float(tRook); gTrace->threatHanging += sg * float(tHang));
         tension += popcount(targets);
 
         // Space and centre control.
@@ -349,36 +318,52 @@ int Evaluator::evalImpl(const Position& pos, EvalTerms* T) {
         const Bitboard safeArea = area & ~pos.pieces(us, PAWN) & ~attackedBy[them][PAWN];
         Bitboard behind = pos.pieces(us, PAWN);
         behind |= us == WHITE ? (behind >> 8) | (behind >> 16) : (behind << 8) | (behind << 16);
-        const int bonus = popcount(safeArea) + popcount(behind & safeArea);
-        spc[c] = S(bonus * popcount(pos.pieces(us)) / 8, 0) + S(4, 0) * popcount(attackedBy[c][6] & CENTER4);
+        const int spaceN = (popcount(safeArea) + popcount(behind & safeArea)) * popcount(pos.pieces(us));
+        const int center = popcount(attackedBy[c][6] & CENTER4);
+        spc[c] = S(spaceN * SpaceWeight / 128, 0) + CenterControl * center;
+        TR(gTrace->space += sg * float(spaceN) / 128.0f; gTrace->centerControl += sg * float(center));
 
         // Passed pawns.
         for (Bitboard b = pe.passed[c]; b;) {
             const int s = popLsb(b);
             const int r = relRank(us, s);
             const int block = s + pawnPush(us);
-            Score v = S(PassedMg[r], PassedEg[r]);
+            Score v = Passed[r];
+            [[maybe_unused]] float passedCoef = 1.0f;
             if (r >= 3) {
                 const int w = r - 2;
-                v.eg += (BB::Distance[ksq[them]][block] * 5 - BB::Distance[k][block] * 2) * w;
+                const int dThem = BB::Distance[ksq[them]][block], dUs = BB::Distance[k][block];
+                v.eg += (dThem * PassedKingThem - dUs * PassedKingUs) * w;
+                TR(gTrace->passedKingThem += sg * float(dThem * w); gTrace->passedKingUs -= sg * float(dUs * w));
                 if (pos.pieceOn(block) == NO_PIECE) {
-                    if (!(BB::ForwardFile[us][s] & (attackedBy[them][6] | pos.pieces(them)))) v += S(4 * w, 10 * w);
-                    else if (!(attackedBy[them][6] & sqBB(block))) v += S(2 * w, 4 * w);
+                    if (!(BB::ForwardFile[us][s] & (attackedBy[them][6] | pos.pieces(them)))) {
+                        v += PassedFree * w;
+                        TR(gTrace->passedFree += sg * float(w));
+                    } else if (!(attackedBy[them][6] & sqBB(block))) {
+                        v += PassedSafe * w;
+                        TR(gTrace->passedSafe += sg * float(w));
+                    }
                 } else {
-                    v -= S(PassedMg[r] / 3, PassedEg[r] / 3);
+                    v -= Passed[r] / 3;  // blocked
+                    passedCoef = 2.0f / 3.0f;
                 }
             }
+            TR(gTrace->passed[r] += sg * passedCoef);
             if (pos.nonPawnCount(them) == 0) {
                 // Rule of the square: unstoppable pawn against a bare king (+ pawns).
                 const int promo = makeSq(fileOf(s), us == WHITE ? 7 : 0);
                 const int pawnMoves = std::min(5, 7 - r);
                 const int kd = BB::Distance[ksq[them]][promo] - (stm == them ? 1 : 0);
-                if (kd > pawnMoves && !(BB::ForwardFile[us][s] & occ)) v.eg += 350;
+                if (kd > pawnMoves && !(BB::ForwardFile[us][s] & occ)) {
+                    v.eg += 350;
+                    TR(gTrace->fixedEg += sg * 350.0f);
+                }
             }
             passed[c] += v;
         }
 
-        kEg[c] = S(0, (3 - BB::CenterDist[k]) * 7);
+        kEg[c] = S(0, (3 - BB::CenterDist[k]) * KingCenterEg);
+        TR(gTrace->kingCenter += sg * float(3 - BB::CenterDist[k]));
     }
 
     // ---- Mop-up: drive a bare king to the edge when winning ----
@@ -399,21 +384,22 @@ int Evaluator::evalImpl(const Position& pos, EvalTerms* T) {
         }
         mop += us == WHITE ? S(0, v) : S(0, -v);
     }
+    TR(gTrace->fixedEg += float(mop.eg));
 
     // ---- Assemble (white perspective) ----
     auto pctFor = [&](Color c, int engPct, int oppPct) { return c == eng ? engPct : oppPct; };
     Score material = mat[WHITE] - mat[BLACK];
 
     // Aggressive discount: while the engine's king attack is strong, material it has sacrificed counts less.
-    if (attackers[eng] >= 2 && attackUnits[eng] >= 10) {
+    if (attackers[eng] >= 2 && attackUnits[eng] >= 4 * 10) {
         const Color opp = ~eng;
         const int sgn = eng == WHITE ? 1 : -1;
         const int pawnDef = std::max(0, cnt[opp][PAWN] - cnt[eng][PAWN]);
         const int minorDef = std::max(0, cnt[opp][KNIGHT] + cnt[opp][BISHOP] - cnt[eng][KNIGHT] - cnt[eng][BISHOP]);
-        const int refundMg = (pawnDef * MatMg[PAWN] * (100 - P.attackPawnDiscount) +
-                              minorDef * MatMg[KNIGHT] * (100 - P.attackMinorDiscount)) / 100;
-        const int refundEg = (pawnDef * MatEg[PAWN] * (100 - P.attackPawnDiscount) +
-                              minorDef * MatEg[KNIGHT] * (100 - P.attackMinorDiscount)) / 100;
+        const int refundMg = (pawnDef * Material[PAWN].mg * (100 - P.attackPawnDiscount) +
+                              minorDef * Material[KNIGHT].mg * (100 - P.attackMinorDiscount)) / 100;
+        const int refundEg = (pawnDef * Material[PAWN].eg * (100 - P.attackPawnDiscount) +
+                              minorDef * Material[KNIGHT].eg * (100 - P.attackMinorDiscount)) / 100;
         material += S(refundMg, refundEg) * sgn;
     }
     material = material.scaled(P.material);
@@ -431,20 +417,20 @@ int Evaluator::evalImpl(const Position& pos, EvalTerms* T) {
     const Score kEgT = (kEg[WHITE] - kEg[BLACK]).scaled(P.kingEndgame);
     const Score positional = psqtT + pawnsT + passedT + mobT + pcsT + kingT + thrT + spcT + actT + kEgT + mop;
 
-    // Drawishness scaling of the endgame component.
-    int scale = 64;
-    {
-        const int egTotal = material.eg + positional.eg;
-        const Color strong = egTotal >= 0 ? WHITE : BLACK, weak = ~strong;
-        if (cnt[strong][PAWN] == 0 && npmVal[strong] - npmVal[weak] < MatMg[ROOK]) {
-            scale = npmVal[strong] <= MatMg[BISHOP] ? 0 : 16;
-        } else if (pos.nonPawnCount(WHITE) == 1 && pos.nonPawnCount(BLACK) == 1 && cnt[WHITE][BISHOP] == 1 &&
-                   cnt[BLACK][BISHOP] == 1) {
+    // Drawishness scaling of the endgame component, judged for the side ahead in the endgame terms.
+    auto scaleFor = [&](Color strong) {
+        const Color weak = ~strong;
+        if (cnt[strong][PAWN] == 0 && npmVal[strong] - npmVal[weak] < NpmValue[ROOK])
+            return npmVal[strong] <= NpmValue[BISHOP] ? 0 : 16;
+        if (pos.nonPawnCount(WHITE) == 1 && pos.nonPawnCount(BLACK) == 1 && cnt[WHITE][BISHOP] == 1 &&
+            cnt[BLACK][BISHOP] == 1) {
             const bool wDark = (pos.pieces(WHITE, BISHOP) & DARK_SQUARES) != 0;
             const bool bDark = (pos.pieces(BLACK, BISHOP) & DARK_SQUARES) != 0;
-            if (wDark != bDark) scale = 32;
+            if (wDark != bDark) return 32;
         }
-    }
+        return 64;
+    };
+    const int scale = scaleFor(material.eg + positional.eg >= 0 ? WHITE : BLACK);
 
     const int matT = (material.mg * phase + material.eg * scale / 64 * (24 - phase)) / 24;
     int posT = (positional.mg * phase + positional.eg * scale / 64 * (24 - phase)) / 24;
@@ -487,6 +473,10 @@ int Evaluator::evalImpl(const Position& pos, EvalTerms* T) {
 
     // Fade the score as the 50-move counter grows so that progress is preferred.
     if (pos.rule50() > 20) v = v * (120 - std::min(pos.rule50(), 100)) / 100;
+
+    TR(gTrace->phase = phase; gTrace->scaleWhiteStrong = scaleFor(WHITE); gTrace->scaleBlackStrong = scaleFor(BLACK);
+       gTrace->fade = pos.rule50() > 20 ? float(120 - std::min(pos.rule50(), 100)) / 100.0f : 1.0f;
+       gTrace->stmSign = stm == WHITE ? 1 : -1);
 
     if (T) {
         T->material = material;

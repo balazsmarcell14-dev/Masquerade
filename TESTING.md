@@ -26,6 +26,17 @@ It plays at 5+0.05, 7 games at once, with elo1=20. Any option given explicitly o
 It is less sensitive: a small real gain will usually FAIL, and a change that only helps at longer
 time controls may not show.
 
+For a first screen in a few minutes, give each move a fixed number of nodes instead of a clock:
+
+```
+python tools/sprt.py --nodes 30000
+```
+
+It plays one game per logical core but one, about 200 games a minute on an 8-core PC. A busy PC cannot cause time losses or change the moves.
+It searches much less deeply than a real game and ignores speed, so it only says whether a change is
+worth testing properly: a fixed-node PASS cannot be promoted. Use it for evaluation and search ideas,
+not for anything that changes speed or time management.
+
 ## Steps for every upgrade
 
 1. `git switch main` then `git switch -c feat/<one-thing>`. **One change per branch.**

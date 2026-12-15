@@ -2,6 +2,7 @@
 
   python tools/sprt.py                 test the committed HEAD of the current branch
   python tools/sprt.py --threads 4     same, giving only the candidate 4 search threads
+  python tools/sprt.py --nodes 30000   fast screen with a fixed node count per move (cannot be promoted)
   python tools/sprt.py promote v1.1    after merging a PASSed branch: freeze main as the new baseline
 
 Exit code 0 means PASS (or a successful promotion). See TESTING.md. Standard library only.
@@ -112,13 +113,16 @@ def check_branch(args, base):
 
 def run_match(args, run_dir, cand, base_path):
     threads = max(args.threads, args.base_threads)
-    cores = max(1, (os.cpu_count() or 2) // 2)  # physical cores on an SMT machine
+    logical = os.cpu_count() or 2
+    # Games on a clock stay within the physical cores. With fixed nodes a busy CPU cannot change the
+    # moves, so every logical core but one can play.
+    cores = max(1, logical - 1 if args.nodes else logical // 2)
     concurrency = min(args.concurrency, max(1, cores // threads))
     if concurrency != args.concurrency:
         print(f"Concurrency lowered to {concurrency} so that {threads}-thread games fit on {cores} cores")
 
     def engine(path, name, tc, n):
-        spec = ["-engine", f"cmd={path}", f"name={name}", f"tc={tc}"]
+        spec = ["-engine", f"cmd={path}", f"name={name}", f"nodes={args.nodes}" if args.nodes else f"tc={tc}"]
         return spec + ([f"option.Threads={n}"] if n > 1 else [])
 
     cmd = [FASTCHESS,
@@ -249,14 +253,16 @@ def cmd_test(args):
         if not m or int(m[1]) < args.threads:
             raise Abort(f"the candidate does not support Threads={args.threads}")
 
-    print(f"\nSPRT [{args.elo0}, {args.elo1}] alpha={args.alpha} beta={args.beta}, tc {args.tc}"
-          f"{' vs ' + args.base_tc if args.base_tc else ''}, baseline {base['name']}\nLogs: {run_dir}\n")
+    limit = f"{args.nodes} nodes per move" if args.nodes else (
+        f"tc {args.tc}" + (f" vs {args.base_tc}" if args.base_tc else ""))
+    print(f"\nSPRT [{args.elo0}, {args.elo1}] alpha={args.alpha} beta={args.beta}, {limit}, "
+          f"baseline {base['name']}\nLogs: {run_dir}\n")
     result = judge(args, run_dir, run_match(args, run_dir, cand, base_path))
     result.update({
         "branch": branch, "head": head, "fingerprint": fingerprint(head),
         "baseline": base["name"], "bench": nodes, "tc": args.tc, "base_tc": args.base_tc or args.tc,
         "threads": args.threads, "elo0": args.elo0, "elo1": args.elo1, "seed": args.seed,
-        "harness_test": bool(args.candidate),
+        "harness_test": bool(args.candidate), "nodes": args.nodes,
     })
     with open(os.path.join(run_dir, "result.json"), "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)
@@ -268,7 +274,9 @@ def cmd_test(args):
     print(f"Time losses / crashes / illegal moves: {len(result['anomalies']) or 'none'}")
     for a in result["anomalies"][:15]:
         print("  " + a)
-    if result["verdict"] == "PASS" and not args.candidate:
+    if result["verdict"] == "PASS" and args.nodes:
+        print("\nScreen passed. Fixed-node runs cannot be promoted: run again without --nodes before merging.")
+    elif result["verdict"] == "PASS" and not args.candidate:
         print(f"\nMerge and promote:\n  git switch main; git merge --no-ff {branch}; "
               f"python tools/sprt.py promote <next version>")
     elif result["verdict"] != "PASS":
@@ -293,7 +301,7 @@ def cmd_promote(args):
     for f in glob.glob(os.path.join(RUNS, "*", "result.json")):
         with open(f, encoding="utf-8") as fh:
             r = json.load(fh)
-        if (r["verdict"] == "PASS" and not r["harness_test"] and r["fingerprint"] == print_now
+        if (r["verdict"] == "PASS" and not r["harness_test"] and not r.get("nodes") and r["fingerprint"] == print_now
                 and r["tc"] == r["base_tc"] and r["baseline"] == entries[-1]["name"]):
             passed = r
     if not passed:
@@ -341,7 +349,13 @@ def main():
     ap.add_argument("--base", help="baseline name (default: the newest one)")
     ap.add_argument("--base-tc", help="different time control for the baseline (harness self-test only)")
     ap.add_argument("--candidate", help="test this binary instead of building HEAD (harness self-test only)")
+    ap.add_argument("--nodes", type=int,
+                    help="fixed nodes per move instead of a clock: a fast screen that cannot be promoted")
     args = ap.parse_args()
+    if args.nodes and (args.tc or args.base_tc or args.threads > 1 or args.base_threads > 1):
+        ap.error("--nodes cannot be combined with --tc, --base-tc or more than one thread")
+    if args.nodes and args.concurrency is None:
+        args.concurrency = max(1, (os.cpu_count() or 2) - 1)
     for name, normal, quick in (("tc", "10+0.1", "5+0.05"), ("concurrency", 4, 7), ("elo1", 10, 20)):
         if getattr(args, name) is None:  # an explicit option always wins over the preset
             setattr(args, name, quick if args.quick else normal)
