@@ -1,7 +1,7 @@
 """Estimate Masquerade's rating by playing parallel games against strength-limited Stockfish.
 
 Usage: python tools/rating_match.py <stockfish.exe> [--games 80] [--levels 2500,2700,2850]
-       [--tc 10+0.1] [--concurrency 7] [--mode max] [--log rating_games.txt]
+       [--tc 10+0.1] [--concurrency 7] [--mode max] [--threads 1] [--log rating_games.txt]
 Standard library only. Masquerade itself is used as the referee for legal moves.
 """
 import argparse
@@ -122,7 +122,7 @@ def play(args, game_no, level):
     base, inc = (float(x) for x in args.tc.split("+"))
     ours = theirs = ref = None
     try:
-        ours = Engine(args.engine, {"Mode": args.mode, "Hash": args.hash})
+        ours = Engine(args.engine, {"Mode": args.mode, "Hash": args.hash, "Threads": args.threads})
         theirs = Engine(args.stockfish, {"Hash": args.hash, "UCI_LimitStrength": "true", "UCI_Elo": level})
         ref = Engine(args.engine, {"Hash": 1})
         players = (ours, theirs) if ours_white else (theirs, ours)
@@ -202,11 +202,15 @@ def main():
     ap.add_argument("--games", type=int, default=80, help="games per level")
     ap.add_argument("--levels", default="2500,2700,2850")
     ap.add_argument("--tc", default="10+0.1")
-    ap.add_argument("--concurrency", type=int, default=max(1, (os.cpu_count() or 4) // 2 - 1))
+    ap.add_argument("--concurrency", type=int, help="games at once (default: what fits on the cores)")
+    ap.add_argument("--threads", type=int, default=1, help="search threads for Masquerade (Stockfish keeps 1)")
     ap.add_argument("--mode", default="max")
     ap.add_argument("--hash", type=int, default=64)
     ap.add_argument("--log", default="rating_games.txt")
     args = ap.parse_args()
+    cores = max(1, (os.cpu_count() or 4) // 2)  # physical cores on an SMT machine
+    if args.concurrency is None:
+        args.concurrency = max(1, cores // args.threads if args.threads > 1 else cores - 1)
     levels = [int(x) for x in args.levels.split(",")]
     jobs = [(n, level) for level in levels for n in range(args.games)]
     done, errors, lock, start = [], 0, threading.Lock(), time.time()
@@ -237,7 +241,7 @@ def main():
     print("endings:", reasons, "failed games:", errors)
     est = estimate(done)
     if est:
-        print(f"estimated rating: {est[0]:.0f} +/- {est[1]:.0f} (Stockfish UCI_Elo scale, tc {args.tc})")
+        print(f"estimated rating: {est[0]:.0f} +/- {est[1]:.0f} (Stockfish UCI_Elo scale, tc {args.tc}, {args.threads} thread(s))")
     else:
         print("all games won or all lost: choose different levels")
 
