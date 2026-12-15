@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "eval_weights.h"
 #include "position.h"
 
 // Percent scales: 100 = neutral weighting (Maximum mode uses all-neutral values).
@@ -32,7 +33,7 @@ struct EvalParams {
     int oppositeCastling = 0;    // bonus for kings on opposite wings in the middlegame
     int noise = 0;               // +- random cp (deterministic per position and seed)
     uint64_t noiseSeed = 0;
-    int tempo = 15;
+    int tempo = EvalW::Tempo;
 };
 
 struct EvalTerms;

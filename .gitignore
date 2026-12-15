@@ -11,3 +11,6 @@ __pycache__/
 baselines/
 test-runs/
 tools/bin/
+# texel tuner
+tuner/data/
+tuner/build/
