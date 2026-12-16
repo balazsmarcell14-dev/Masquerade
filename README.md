@@ -226,7 +226,7 @@ counts the main thread's nodes only).
 
 Measured on a Ryzen 7 5700X, MSVC build. Each line says which version it was measured with.
 
-* **Rating of v1.3** (v1.4 has not been measured against Stockfish yet): about **2952 ± 48** on Stockfish 19's `UCI_Elo` scale, one thread, 10 s + 0.1 s per
+* **Rating of v1.3** (v2.0 has not been measured against Stockfish yet): about **2952 ± 48** on Stockfish 19's `UCI_Elo` scale, one thread, 10 s + 0.1 s per
   game (160 games: 41 wins, 18 draws, 21 losses against the 2850 setting and 25, 22, 33 against
   3000). This is not a chess.com, FIDE or engine-list rating. Measure it yourself with
   `python tools/rating_match.py <stockfish>`. v1.2 measured 2930 ± 72, so the large self-play gain
@@ -241,24 +241,24 @@ Measured on a Ryzen 7 5700X, MSVC build. Each line says which version it was mea
   | v1.1 | Multi-core search | +209 ± 55 Elo, 4 threads against 1 (106 games, 5 s + 0.05 s) |
   | v1.2 | Better search | +61 ± 34 Elo over v1.1, one thread (191 games, 5 s + 0.05 s) |
   | v1.3 | Evaluation weights fitted from game results | +134 ± 57 Elo over v1.2, one thread (106 games, 5 s + 0.05 s) |
-  | v1.4 | Neural network evaluation for `max` | +106 ± 49 Elo over v1.3, one thread (167 games, 5 s + 0.05 s) |
+  | v2.0 | Neural network evaluation for `max` | +106 ± 49 Elo over v1.3, one thread (167 games, 5 s + 0.05 s) |
 
 * **Perft:** all 21 suite positions match the published counts. Raw move generation runs at about
   140 M nodes/s.
-* **Search speed** (v1.4, one thread): about 1.1 M nodes/s in `bench`. v1.3 did about 1.6 M; the
+* **Search speed** (v2.0, one thread): about 1.1 M nodes/s in `bench`. v1.3 did about 1.6 M; the
   network costs speed and more than makes up for it in strength.
 * **Tactics** (measured with v1.0): 18 of 19 positions taken from the first 20 "Win At Chess" tests,
   at 1 s per move.
-* **Human ratings rank in the right order** (v1.4): over 24 games each, `human 600` scored 15.5/24
+* **Human ratings rank in the right order** (v2.0): over 24 games each, `human 600` scored 15.5/24
   against `human 400`, `human 1100` scored 22/24 against `human 600` and `human 1600` scored 24/24
   against `human 1100`. The ratings are approximate. They were tuned so that stronger settings
   reliably beat weaker ones, not measured against rated human players.
-* **The styles and `human` did not change in v1.4:** with the same seed, they chose the same move as
+* **The styles and `human` did not change in v2.0:** with the same seed, they chose the same move as
   v1.3 in 200 of 200 positions for each of the four styles and four `human` ratings. Only `max` uses
   the network, so the gap between `max` and the styles is now wider.
 * **Styles cost some strength** (measured with v1.0, too few games to rank them): in 4-game matches
   at 8 s + 0.08 s, `max` beat `aggressive` and `chaos` 4–0 and `solid` 3–1, while `grinder` scored
   2.5–1.5 against `max`.
-* **The styles really differ** (v1.4): over 200 opening positions at depth 10, the chosen move
+* **The styles really differ** (v2.0): over 200 opening positions at depth 10, the chosen move
   differed from `max`'s in 66% (`aggressive`), 65% (`solid`), 69% (`chaos`), 66% (`grinder`) and 84%
   (`human 1600`) of them.
