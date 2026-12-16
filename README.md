@@ -8,6 +8,27 @@ script or as a Lichess bot. It has six playing styles you can switch between: `m
 
 ---
 
+## Progress from v1.0 to v2.1
+
+| Version | Date (2026) | What changed | Gain over the previous version | Rating, 1 thread | Rating, 4 threads | Speed (nodes/s) |
+|---|---|---|---:|---:|---:|---:|
+| **v1.0** | 14 Dec | First baseline | – | about 2870 | – | 1.75 M |
+| **v1.1** | 14 Dec | Multi-core search (Lazy SMP) | +209 ± 55 (4 threads against 1) | not measured | not measured | 1.70 M |
+| **v1.2** | 14 Dec | Better search | +61 ± 34 | 2930 ± 72 | 3014 ± 63 | 1.55 M |
+| **v1.3** | 15 Dec | Evaluation weights fitted from game results | +134 ± 57 | 2952 ± 48 | 3014 ± 64 | 1.50 M |
+| **v2.0** (first tagged v1.4) | 16 Dec | Neural network (NNUE) evaluation for `max` | +106 ± 49 | not measured | 3205 ± 67 | 1.11 M |
+| **v2.1** | 16 Dec | AVX2 code for the neural network | +116 ± 45 | not measured | not measured | 1.81 M |
+
+* **Gain** is in Elo, from self-play at 5 s + 0.05 s (106 to 191 games each), on one thread except
+  where noted. Self-play usually shows larger gains than play against other engines, and a test that
+  stops as soon as it passes tends to overstate them, so do not add the numbers up.
+* **Ratings** are on Stockfish 19's `UCI_Elo` scale at 10 s + 0.1 s. They are not FIDE, chess.com or
+  engine-list ratings, and the scale stops at 3190.
+* **Speed** is one thread in `bench`, the median of 5 runs. Versions that evaluate or search
+  differently do different work per node, so a lower number does not mean weaker play.
+
+---
+
 ## Build (one command)
 
 | Platform | Command | Result |
@@ -21,7 +42,10 @@ script or as a Lichess bot. It has six playing styles you can switch between: `m
   through `vswhere` and builds with MSVC (`/O2 /GL /LTCG`, which is MSVC's top optimisation level).
 * You need GCC 10+, Clang 12+ or Visual Studio 2022 (2019 16.11+ also works).
 * `-march=native` tunes the binary for your CPU. Drop it if you want a binary that runs on other
-  machines. With MSVC, adding `/arch:AVX2` makes it about 7% faster on modern CPUs.
+  machines.
+* The MSVC build uses `/arch:AVX2`, so its binary needs a CPU with AVX2 (most from about 2014 on).
+  For an older CPU, remove that flag from `build.bat` (with CMake: `-DMASQUERADE_NATIVE=OFF`). The
+  network then runs on plain scalar code: same moves, lower speed.
 
 ## Quick start
 
@@ -238,19 +262,11 @@ Measured on a Ryzen 7 5700X, MSVC build. Each line says which version it was mea
 * **Rating of v1.3 with 4 threads:** about **3014 ± 64** on the same scale and time control (80 games, 40
   each against 3000 and 3100: 23 wins, 26 draws, 31 losses; add `--threads 4` to the script). v1.2
   measured the same, 3014 ± 63.
-* **Gains between versions** (self-play, so usually larger than against other engines):
-
-  | Version | Change | Gain |
-  |---|---|---|
-  | v1.1 | Multi-core search | +209 ± 55 Elo, 4 threads against 1 (106 games, 5 s + 0.05 s) |
-  | v1.2 | Better search | +61 ± 34 Elo over v1.1, one thread (191 games, 5 s + 0.05 s) |
-  | v1.3 | Evaluation weights fitted from game results | +134 ± 57 Elo over v1.2, one thread (106 games, 5 s + 0.05 s) |
-  | v2.0 | Neural network evaluation for `max` | +106 ± 49 Elo over v1.3, one thread (167 games, 5 s + 0.05 s) |
-
+* **Gains between versions:** see [the progress table](#progress-from-v10-to-v21).
 * **Perft:** all 21 suite positions match the published counts. Raw move generation runs at about
   140 M nodes/s.
-* **Search speed** (v2.0, one thread): about 1.1 M nodes/s in `bench`. v1.3 did about 1.6 M; the
-  network costs speed and more than makes up for it in strength.
+* **Search speed** (v2.1, one thread): about 1.8 M nodes/s in `bench`. v2.0 did about 1.1 M with the
+  same moves and node counts.
 * **Tactics** (measured with v1.0): 18 of 19 positions taken from the first 20 "Win At Chess" tests,
   at 1 s per move.
 * **Human ratings rank in the right order** (v2.0): over 24 games each, `human 600` scored 15.5/24
