@@ -19,7 +19,7 @@ call "%VSPATH%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul
 :msvc
 echo Building with MSVC...
 if not exist build mkdir build
-cl /nologo /std:c++20 /O2 /Oi /Ot /GL /EHsc /DNDEBUG /W3 /Isrc src\*.cpp /Fo:build\ /Fe:masquerade.exe /link /LTCG
+cl /nologo /std:c++20 /O2 /Oi /Ot /GL /arch:AVX2 /EHsc /DNDEBUG /W3 /Isrc src\*.cpp /Fo:build\ /Fe:masquerade.exe /link /LTCG
 goto :end
 
 :gcc
