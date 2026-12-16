@@ -226,7 +226,11 @@ counts the main thread's nodes only).
 
 Measured on a Ryzen 7 5700X, MSVC build. Each line says which version it was measured with.
 
-* **Rating of v1.3** (v2.0 has not been measured against Stockfish yet): about **2952 ± 48** on Stockfish 19's `UCI_Elo` scale, one thread, 10 s + 0.1 s per
+* **Rating of v2.0 with 4 threads:** about **3205 ± 67** on Stockfish 19's `UCI_Elo` scale, 10 s + 0.1 s
+  per game (80 games: 23 wins, 9 draws, 8 losses against the 3000 setting and 20, 18, 2 against 3100).
+  `UCI_Elo` stops at 3190, so read this as "about the top of that scale". v2.0 has not been measured
+  on one thread.
+* **Rating of v1.3:** about **2952 ± 48** on Stockfish 19's `UCI_Elo` scale, one thread, 10 s + 0.1 s per
   game (160 games: 41 wins, 18 draws, 21 losses against the 2850 setting and 25, 22, 33 against
   3000). This is not a chess.com, FIDE or engine-list rating. Measure it yourself with
   `python tools/rating_match.py <stockfish>`. v1.2 measured 2930 ± 72, so the large self-play gain
