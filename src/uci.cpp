@@ -75,6 +75,7 @@ void printOptions() {
     out("option name Mode type combo default max var max var aggressive var human var solid var chaos var grinder");
     out("option name TargetElo type spin default 1500 min 400 max 2500");
     out("option name DynamicMood type check default false");
+    out("option name NNUE type check default true");
     out("option name Contempt type spin default 10 min -200 max 200");
     out("option name Move Overhead type spin default 30 min 0 max 5000");
     out("option name Seed type spin default 0 min 0 max 2147483647");
@@ -111,6 +112,7 @@ void setOption(Engine& e, std::istringstream& is) {
         e.targetElo = std::clamp(toInt(value, 1500), 400, 2500);
         e.applyMode();
     } else if (n == "dynamicmood") cfg.dynamicMood = (v == "true");
+    else if (n == "nnue") cfg.nnue = (v == "true");
     else if (n == "contempt") cfg.contempt = std::clamp(toInt(value, 10), -200, 200);
     else if (n == "move overhead") cfg.moveOverhead = std::clamp(toInt(value, 30), 0, 5000);
     else if (n == "seed") cfg.seed = uint64_t(std::max(0, toInt(value, 0)));

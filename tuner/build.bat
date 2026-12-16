@@ -12,9 +12,9 @@ if not defined VSPATH goto :nocompiler
 call "%VSPATH%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul
 :msvc
 if not exist tuner\build mkdir tuner\build
-cl /nologo /std:c++20 /O2 /Oi /Ot /EHsc /DNDEBUG /DMASQ_TRACE /W3 /Isrc tuner\texel.cpp src\bitboard.cpp src\eval.cpp src\movegen.cpp src\position.cpp /Fo:tuner\build\ /Fe:tuner\texel.exe
+cl /nologo /std:c++20 /O2 /Oi /Ot /EHsc /DNDEBUG /DMASQ_TRACE /W3 /Isrc tuner\texel.cpp src\bitboard.cpp src\eval.cpp src\movegen.cpp src\position.cpp src\nnue.cpp src\nnue_net.cpp /Fo:tuner\build\ /Fe:tuner\texel.exe
 if exist tuner\texel.exe (echo Built tuner\texel.exe) else (exit /b 1)
 goto :eof
 :nocompiler
-echo No MSVC found. With g++: g++ -std=c++20 -O3 -march=native -DMASQ_TRACE -Isrc tuner/texel.cpp src/bitboard.cpp src/eval.cpp src/movegen.cpp src/position.cpp -o tuner/texel -pthread
+echo No MSVC found. With g++: g++ -std=c++20 -O3 -march=native -DMASQ_TRACE -Isrc tuner/texel.cpp src/bitboard.cpp src/eval.cpp src/movegen.cpp src/position.cpp src/nnue.cpp src/nnue_net.cpp -o tuner/texel -pthread
 exit /b 1

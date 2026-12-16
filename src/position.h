@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "bitboard.h"
+#include "nnue.h"
 #include "types.h"
 
 namespace Zobrist {
@@ -25,6 +26,8 @@ struct StateInfo {
     Bitboard checkers = 0;
     Bitboard pinned = 0;   // pieces of the side to move pinned to their own king
     Move move = MOVE_NONE;
+    NNUE::DirtyPiece dirty;           // pieces this state's move changed
+    mutable bool accReady = false;    // acc[] for this state is up to date
 };
 
 class Position {
@@ -73,6 +76,11 @@ public:
     Move lastMove() const { return st().move; }
     int nonPawnCount(Color c) const { return popcount(byColor[c] & ~byPiece[c][PAWN] & ~byPiece[c][KING]); }
 
+    // NNUE accumulators, one per state, filled lazily by NNUE::evaluate.
+    mutable std::vector<NNUE::Accumulator> acc;
+    int stateCount() const { return int(states.size()); }
+    const StateInfo& stateAt(int i) const { return states[i]; }
+
     std::string pretty() const;
     Move parseMove(const std::string& uci) const;
     std::string san(Move m);
@@ -86,6 +94,7 @@ private:
     Color stm = WHITE;
     int gamePly_ = 0;
     std::vector<StateInfo> states;
+    NNUE::DirtyPiece* recording = nullptr;  // set during makeMove
 
     void put(Piece p, int s);
     void remove(int s);

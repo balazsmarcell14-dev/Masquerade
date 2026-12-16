@@ -50,6 +50,7 @@ Position::Position() { setFEN(START_FEN); }
 
 void Position::put(Piece p, int s) {
     Bitboard b = sqBB(s);
+    if (recording) recording->add(p, -1, s);
     board[s] = p;
     byPiece[colorOf(p)][typeOf(p)] |= b;
     byColor[colorOf(p)] |= b;
@@ -58,6 +59,7 @@ void Position::put(Piece p, int s) {
 
 void Position::remove(int s) {
     Piece p = board[s];
+    if (recording) recording->add(p, s, -1);
     Bitboard b = sqBB(s);
     byPiece[colorOf(p)][typeOf(p)] ^= b;
     byColor[colorOf(p)] ^= b;
@@ -67,6 +69,7 @@ void Position::remove(int s) {
 
 void Position::movePiece(int from, int to) {
     Piece p = board[from];
+    if (recording) recording->add(p, from, to);
     Bitboard ft = sqBB(from) | sqBB(to);
     byPiece[colorOf(p)][typeOf(p)] ^= ft;
     byColor[colorOf(p)] ^= ft;
@@ -202,6 +205,9 @@ void Position::makeMove(Move m) {
     states.push_back(states.back());
     StateInfo& s = states.back();
     s.move = m;
+    s.dirty.n = 0;
+    s.accReady = false;
+    recording = &s.dirty;
     s.rule50++;
     s.pliesFromNull++;
     s.captured = NO_PIECE;
@@ -261,6 +267,7 @@ void Position::makeMove(Move m) {
     }
 
     s.key = k;
+    recording = nullptr;
     stm = them;
     ++gamePly_;
     updateCheckInfo();
@@ -293,6 +300,8 @@ void Position::makeNull() {
     states.push_back(states.back());
     StateInfo& s = states.back();
     s.move = MOVE_NULL;
+    s.dirty.n = 0;
+    s.accReady = false;
     s.key ^= Zobrist::side;
     if (s.ep != NO_SQ) {
         s.key ^= Zobrist::ep[fileOf(s.ep)];

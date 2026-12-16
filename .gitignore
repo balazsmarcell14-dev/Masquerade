@@ -14,3 +14,9 @@ tools/bin/
 # texel tuner
 tuner/data/
 tuner/build/
+
+# nnue training (local only)
+nnue/.venv/
+nnue/data/
+nnue/build/
+nnue/nets/
