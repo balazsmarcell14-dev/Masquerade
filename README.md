@@ -118,7 +118,7 @@ Each style changes two things:
 
 | Mode | What it plays like |
 |---|---|
-| `max` | Full strength, objective play. Neutral weights, no handicap, no style margin. |
+| `max` | Full strength, objective play. Scores positions with a neural network (NNUE); no handicap, no style margin. |
 | `aggressive` | Relentless attacker. King-attack weight ×2.1, forward piece activity ×2.2, mobility and threats raised. Sacrificed pawns and minor pieces count less while its king attack is strong. It gives itself more credit for compensation after a sacrifice, prefers to keep pieces on the board and likes opposite-side castling. Contempt +45. From moves within 30 cp of the best it favours checks, pressure on the king and sacrifices, and avoids retreats and trades. |
 | `human` | Simulates a player of rating `TargetElo` (400–2500). Search depth (1–10 ply), how many follow-up captures it calculates, quiet checks (only from 1800), number of candidate moves (10 at 400, 4 at 2500), evaluation noise and the "temperature" of its move choice all scale smoothly with rating. It picks among the candidates by softmax sampling with human biases: it likes captures, recaptures, checks, obvious threats, developing moves, castling and central pawn pushes, and it tends to miss quiet retreats. On most turns it also does a quick check for hanging pieces, missed free material and mate in one, and rejects moves that lose two pawns or more. Stronger settings remember to do this more often (45% of turns at 400, 80% at 1100, 93% at 1600), so weak settings still make real blunders. |
 | `solid` | Positional squeezer. King safety ×1.5, pawn structure ×1.5, bishop pair and outposts ×1.25, more weight on space. It gives itself only 55% credit for compensation after a sacrifice and slightly prefers low tension. From moves within 15 cp of the best it picks the least complex, castles early and avoids speculative moves. |
@@ -133,6 +133,7 @@ Each style changes two things:
 | `Mode` | combo | `max` | `max`, `aggressive`, `human`, `solid`, `chaos`, `grinder` |
 | `TargetElo` | spin 400–2500 | 1500 | Strength used by `human` mode |
 | `DynamicMood` | check | false | Changes risk appetite based on the score |
+| `NNUE` | check | true | `max` scores positions with the neural network. Off: the handcrafted evaluation. The styles, `human` and `DynamicMood` always use the handcrafted one |
 | `MultiPV` | spin 1–10 | 1 | Number of lines reported (styles may search more internally) |
 | `Hash` | spin 1–4096 | 64 | Transposition table size in MB |
 | `Contempt` | spin −200–200 | 10 | Draw-avoidance bias in cp (each style adds its own bonus on top) |
@@ -205,6 +206,7 @@ Example output (`explain`):
 | `src/position.*` | Board state, Zobrist hashing (including a separate pawn key), make/unmake, FEN, castling rights, en passant, legality via pins/checkers, SEE, SAN, threefold/50-move/insufficient-material rules |
 | `src/movegen.*` | Bitboard pseudo-legal generation (all, captures, quiets) plus a legality filter |
 | `src/perft.cpp` | `perft`, divide, and the 21-position verification suite (start position, Kiwipete, positions 3–6, illegal en passant, castling through check, underpromotions, stalemate traps…) |
+| `src/nnue.*`, `src/nnue_net.cpp`, `nnue/` | The neural network used by `max`: (768 → 256) × 2 → 1 with incremental updates. `src/nnue_net.cpp` holds its weights; `nnue/` converts data, trains it in PyTorch and exports it. Trained on 29 million quiet positions scored by Stockfish, from the [Lichess evaluation database](https://database.lichess.org/#evals) (CC0) |
 | `src/eval_weights.h`, `tuner/` | The evaluation's weights, and the separate Texel tuner that fits them from game results (see `tuner/README.md`). The tuner is not part of the engine |
 | `src/eval.*` | Tapered evaluation (middlegame/endgame by game phase): material + piece-square tables; cached pawn structure (passed, isolated, doubled, backward, connected/phalanx chains); king safety (attack units on the king zone, safe checks, weak squares, shelter, pawn storms, open files); mobility; outposts; bishop pair; bad bishop; rooks on open/semi-open files and the 7th; space and centre control; threats; endgame king activity; mop-up; drawish-endgame scaling; personality style terms |
 | `src/tt.h` | Transposition table: 2-entry buckets, replacement by depth and age, mate scores adjusted by distance from the root. Shared by all threads without locks (each entry is stored XOR-checked against its key, so a half-written entry reads as a miss) |
@@ -222,14 +224,14 @@ counts the main thread's nodes only).
 
 ## Measured results (from my own test runs)
 
-Measured with v1.3 on a Ryzen 7 5700X, MSVC build, unless a line says otherwise.
+Measured on a Ryzen 7 5700X, MSVC build. Each line says which version it was measured with.
 
-* **Rating:** about **2952 ± 48** on Stockfish 19's `UCI_Elo` scale, one thread, 10 s + 0.1 s per
+* **Rating of v1.3** (v1.4 has not been measured against Stockfish yet): about **2952 ± 48** on Stockfish 19's `UCI_Elo` scale, one thread, 10 s + 0.1 s per
   game (160 games: 41 wins, 18 draws, 21 losses against the 2850 setting and 25, 22, 33 against
   3000). This is not a chess.com, FIDE or engine-list rating. Measure it yourself with
   `python tools/rating_match.py <stockfish>`. v1.2 measured 2930 ± 72, so the large self-play gain
   of v1.3 is much smaller on this scale.
-* **Rating with 4 threads:** about **3014 ± 64** on the same scale and time control (80 games, 40
+* **Rating of v1.3 with 4 threads:** about **3014 ± 64** on the same scale and time control (80 games, 40
   each against 3000 and 3100: 23 wins, 26 draws, 31 losses; add `--threads 4` to the script). v1.2
   measured the same, 3014 ± 63.
 * **Gains between versions** (self-play, so usually larger than against other engines):
@@ -239,23 +241,24 @@ Measured with v1.3 on a Ryzen 7 5700X, MSVC build, unless a line says otherwise.
   | v1.1 | Multi-core search | +209 ± 55 Elo, 4 threads against 1 (106 games, 5 s + 0.05 s) |
   | v1.2 | Better search | +61 ± 34 Elo over v1.1, one thread (191 games, 5 s + 0.05 s) |
   | v1.3 | Evaluation weights fitted from game results | +134 ± 57 Elo over v1.2, one thread (106 games, 5 s + 0.05 s) |
+  | v1.4 | Neural network evaluation for `max` | +106 ± 49 Elo over v1.3, one thread (167 games, 5 s + 0.05 s) |
 
 * **Perft:** all 21 suite positions match the published counts. Raw move generation runs at about
   140 M nodes/s.
-* **Search speed:** about 1.6 M nodes/s (`bench`, one thread).
+* **Search speed** (v1.4, one thread): about 1.1 M nodes/s in `bench`. v1.3 did about 1.6 M; the
+  network costs speed and more than makes up for it in strength.
 * **Tactics** (measured with v1.0): 18 of 19 positions taken from the first 20 "Win At Chess" tests,
   at 1 s per move.
-* **Human ratings rank in the right order:** over 24 games each, `human 600` scored 15.5/24 against
-  `human 400`, `human 1100` scored 22/24 against `human 600` and `human 1600` scored 24/24 against
-  `human 1100`. The ratings are approximate. They were tuned so that stronger settings reliably beat
-  weaker ones, not measured against rated human players.
-* **The styles gained too:** against the same setting in v1.2, over 60 games each, `aggressive` scored
-  48.5, `chaos` 40.5, `solid` 35.5 and `grinder` 33.5. `human` at 600, 1100 and 1600 scored 28.5,
-  35.5 and 32.5, about the same as before.
+* **Human ratings rank in the right order** (v1.4): over 24 games each, `human 600` scored 15.5/24
+  against `human 400`, `human 1100` scored 22/24 against `human 600` and `human 1600` scored 24/24
+  against `human 1100`. The ratings are approximate. They were tuned so that stronger settings
+  reliably beat weaker ones, not measured against rated human players.
+* **The styles and `human` did not change in v1.4:** with the same seed, they chose the same move as
+  v1.3 in 200 of 200 positions for each of the four styles and four `human` ratings. Only `max` uses
+  the network, so the gap between `max` and the styles is now wider.
 * **Styles cost some strength** (measured with v1.0, too few games to rank them): in 4-game matches
   at 8 s + 0.08 s, `max` beat `aggressive` and `chaos` 4–0 and `solid` 3–1, while `grinder` scored
   2.5–1.5 against `max`.
-* **The styles really differ:** over 200 opening positions at depth 10, the chosen move differed
-  from `max`'s in 52% (`aggressive`), 53% (`solid`), 55% (`chaos`), 53% (`grinder`) and 82%
-  (`human 1600`) of them. `DynamicMood` changed the move in 30% of 200 positions where one side went
-  on to win.
+* **The styles really differ** (v1.4): over 200 opening positions at depth 10, the chosen move
+  differed from `max`'s in 66% (`aggressive`), 65% (`solid`), 69% (`chaos`), 66% (`grinder`) and 84%
+  (`human 1600`) of them.
