@@ -1,4 +1,5 @@
 #include "eval.h"
+#include "nnue.h"
 
 #ifdef MASQ_TRACE
 #include "eval_trace.h"
@@ -99,7 +100,14 @@ const Evaluator::PawnEntry& Evaluator::probePawns(const Position& pos) {
     return e;
 }
 
-int Evaluator::evaluate(const Position& pos) { return evalImpl(pos, nullptr); }
+int Evaluator::evaluate(const Position& pos) {
+    if (params.useNnue) {
+        int v = NNUE::evaluate(pos);
+        if (pos.rule50() > 20) v = v * (120 - std::min(pos.rule50(), 100)) / 100;
+        return v;
+    }
+    return evalImpl(pos, nullptr);
+}
 
 int Evaluator::evalImpl(const Position& pos, EvalTerms* T) {
     const EvalParams& P = params;
@@ -532,5 +540,11 @@ std::string Evaluator::trace(const Position& pos) {
     std::snprintf(buf, sizeof buf, " Phase %d/24, endgame scale %d/64\n Final (White's view, incl. tempo): %+.2f\n",
                   t.phase, t.scale, white / 100.0);
     os << buf;
+    if (params.useNnue) {
+        const int n = NNUE::evaluate(pos);
+        std::snprintf(buf, sizeof buf, " NNUE (used by this mode, White's view): %+.2f\n",
+                      (pos.sideToMove() == WHITE ? n : -n) / 100.0);
+        os << buf;
+    }
     return os.str();
 }

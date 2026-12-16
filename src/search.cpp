@@ -249,6 +249,7 @@ void Search::configure(const Position& pos) {
         break;
     }
     }
+    P.useNnue = cfg.nnue && cfg.mode == Mode::Max && !cfg.dynamicMood && NNUE::available();
     ev.engineColor = pos.sideToMove();
     if (cfg.dynamicMood) applyMood(pos);
 }

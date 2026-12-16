@@ -36,6 +36,7 @@ struct EngineConfig {
     Mode mode = Mode::Max;
     int targetElo = 1500;
     bool dynamicMood = false;
+    bool nnue = true;    // max mode scores with the neural network
     int multiPV = 1;
     int contempt = 10;
     int moveOverhead = 30;

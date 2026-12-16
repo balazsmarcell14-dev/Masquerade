@@ -34,6 +34,7 @@ struct EvalParams {
     int noise = 0;               // +- random cp (deterministic per position and seed)
     uint64_t noiseSeed = 0;
     int tempo = EvalW::Tempo;
+    bool useNnue = false;        // score with the neural network instead (max mode only)
 };
 
 struct EvalTerms;
