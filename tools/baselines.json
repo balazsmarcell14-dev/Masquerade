@@ -46,5 +46,13 @@
     "sha256": "f76c6c8113a1d1d69eb4707b80615b6087de1e38e956c94db465297fd19b55c1",
     "bench": 2012384,
     "compiler": "MSVC"
+  },
+  {
+    "name": "v2.1",
+    "commit": "dfac2fc7e61140850bb1bab0bbbb30baa2cf19f5",
+    "file": "baselines/masquerade-v2.1.exe",
+    "sha256": "66987b3302c5ccf8da070868b06a6d12e65697236ecb4c8a9bd65fb67e901473",
+    "bench": 2012384,
+    "compiler": "MSVC"
   }
 ]
