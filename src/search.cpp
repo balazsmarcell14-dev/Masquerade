@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <sstream>
 #include <thread>
 
@@ -240,7 +241,14 @@ void Search::configure(const Position& pos) {
         human.candidates = std::clamp(int(std::lround(10 - 6 * (elo - 400) / 2100.0)), 4, 10);
         human.qLimit = elo >= 2200 ? 1000 : 1 + (elo - 400) / 300;
         human.quietChecks = elo >= 1800;
-        human.temperature = 12.0 + 190.0 * std::pow(x, 1.5);
+        {   // How random the move choice is, interpolated (in log) between measured anchors. Measured against
+            // Stockfish's UCI_Elo scale (see the vault): a lower value means fewer mistakes.
+            static constexpr double anchors[][2] = {{400, 202}, {800, 165}, {1133, 140}, {1600, 30}, {2000, 24}, {2500, 12}};
+            int k = 0;
+            while (k + 2 < int(std::size(anchors)) && elo > anchors[k + 1][0]) ++k;
+            const double f = std::clamp((elo - anchors[k][0]) / (anchors[k + 1][0] - anchors[k][0]), 0.0, 1.0);
+            human.temperature = std::exp(std::log(anchors[k][1]) * (1 - f) + std::log(anchors[k + 1][1]) * f);
+        }
         human.biasWeight = (2600 - elo) / 2200.0;
         human.blunderCheck = 1.0 - 0.55 * std::pow(x, 2.5);  // 400: 45%, 1100: 80%, 1600: 93%
         P.noise = (2500 - elo) / 30;
