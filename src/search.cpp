@@ -243,14 +243,14 @@ void Search::configure(const Position& pos) {
         human.quietChecks = elo >= 1800;
         {   // How random the move choice is, interpolated (in log) between measured anchors. Measured against
             // Stockfish's UCI_Elo scale (see the vault): a lower value means fewer mistakes.
-            static constexpr double anchors[][2] = {{400, 202}, {800, 165}, {1133, 140}, {1600, 30}, {2000, 24}, {2500, 12}};
+            static constexpr double anchors[][2] = {{400, 400}, {800, 300}, {1133, 200}, {1600, 30}, {2000, 24}, {2500, 12}};
             int k = 0;
             while (k + 2 < int(std::size(anchors)) && elo > anchors[k + 1][0]) ++k;
             const double f = std::clamp((elo - anchors[k][0]) / (anchors[k + 1][0] - anchors[k][0]), 0.0, 1.0);
             human.temperature = std::exp(std::log(anchors[k][1]) * (1 - f) + std::log(anchors[k + 1][1]) * f);
         }
         human.biasWeight = (2600 - elo) / 2200.0;
-        human.blunderCheck = 1.0 - 0.55 * std::pow(x, 2.5);  // 400: 45%, 1100: 80%, 1600: 93%
+        human.blunderCheck = 1.0 - 0.70 * std::pow(x, 1.8);  // 400: 30%, 800: 52%, 1133: 68%, 1600: 85%, 2000: 95%
         P.noise = (2500 - elo) / 30;
         qLimit = human.qLimit;
         quietChecks = human.quietChecks;
