@@ -269,10 +269,15 @@ Measured on a Ryzen 7 5700X, MSVC build. Each line says which version it was mea
   same moves and node counts.
 * **Tactics** (measured with v1.0): 18 of 19 positions taken from the first 20 "Win At Chess" tests,
   at 1 s per move.
-* **Human ratings rank in the right order** (v2.0): over 24 games each, `human 600` scored 15.5/24
-  against `human 400`, `human 1100` scored 22/24 against `human 600` and `human 1600` scored 24/24
-  against `human 1100`. The ratings are approximate. They were tuned so that stronger settings
-  reliably beat weaker ones, not measured against rated human players.
+* **Human ratings rank in the right order** (v2.1.1): over 24 games each, `human 600` scored 15/24
+  against `human 400`, `human 1100` scored 24/24 against `human 600` and `human 1600` scored 24/24
+  against `human 1100`.
+* **Human ratings against Stockfish** (v2.1.1, 40 games each, 10 s + 0.1 s, accurate to about ± 100 to
+  120): `human 1133` plays like Stockfish's `UCI_Elo` 1141, `1450` like 1467, `1600` like 1547 and
+  `2000` like 1991. Stockfish cannot be set below 1320, so settings under that are estimates. This is
+  Stockfish's scale, not a chess.com or FIDE rating, and human players may find the settings stronger
+  or weaker. Before v2.1.1 the low settings played stronger than their number (1133 scored about 1253)
+  and 1600 weaker (about 1431).
 * **The styles and `human` did not change in v2.0:** with the same seed, they chose the same move as
   v1.3 in 200 of 200 positions for each of the four styles and four `human` ratings. Only `max` uses
   the network, so the gap between `max` and the styles is now wider.
